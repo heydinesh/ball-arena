@@ -3147,15 +3147,15 @@ function bgRow(val) {
 function buildPanel() {
   const key = S.modeKey;
   const c = cfgFor(key);
-  let html = `<h3>${MODES[key].title}</h3><div class="ph">Changes restart the run</div>`;
+  let html = `<h3>${MODES[key].title}</h3><div class="ph">Changes apply live to the running match</div>`;
   html += `<div class="row"><label>Your photo<b id="phName">${PHOTO.ready ? PHOTO.name : 'none'}</b></label>
     <div class="chips"><div class="chip" id="btnPhoto">Load photo…</div>
     <div class="chip" id="btnPhotoClear">Clear</div></div>
     <input type="file" id="phFile" accept="image/*" style="display:none">
     <input type="file" id="ballFile" accept="image/*" style="display:none">
     <div style="font-size:10.5px;color:var(--dim);margin-top:7px;line-height:1.45">
-      ${PHOTO.ready ? 'Drawer will draw the photo\'s own edges. Other modes can wear it on the balls.'
-        : 'Drawer can draw the photo itself; balls can wear it as a skin.'}</div></div>`;
+      ${PHOTO.ready ? 'Drawer draws the photo itself in its own colours. Balls can wear it too.'
+        : 'Drawer can draw a photo; balls can wear one as a skin.'}</div></div>`;
   html += bgRow(c.bg);
   html += `<div class="row"><label>Arena<b>${ARENA.shape === 'circle' ? 'circle' : ARENA.shape === 'square' ? 'square' : (arenaSides() + ' sides')}</b></label>
     <div class="chips">
