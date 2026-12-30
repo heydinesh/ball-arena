@@ -3679,6 +3679,247 @@ const PredictMode = {
   }
 };
 /* ============================================================
+   MODE 11 — MAZE CHASE  (pac-men eat pellets and paint the maze,
+   ghosts hunt them; last pac standing wins)
+   modelled on reference video 5
+   ============================================================ */
+const MazeMode = {
+  noOverlay: false,
+  key: 'maze',
+  title: 'Maze Chase',
+  hue: 265,
+  defaults: { n: 4, ghosts: 3, speed: 1, paint: 1, power: 3 },
+  subtitle() { return 'eat, paint, dodge the ghosts'; },
+
+  init(cfg) {
+    this.c = Object.assign({}, this.defaults, cfg || {});
+    this.COLS = 13; this.ROWS = 17;
+    this.cell = Math.min((W - 60) / this.COLS, (H - 300) / this.ROWS);
+    this.gx = (W - this.COLS * this.cell) / 2;
+    this.gy = (H - this.ROWS * this.cell) / 2 + 10;
+    this.buildMaze();
+    const n = clamp(this.c.n | 0, 2, 6);
+    this.pacs = [];
+    const starts = [[1, 1], [this.COLS - 2, 1], [1, this.ROWS - 2], [this.COLS - 2, this.ROWS - 2], [1, (this.ROWS / 2) | 0], [this.COLS - 2, (this.ROWS / 2) | 0]];
+    for (let i = 0; i < n; i++) {
+      const [cx, cy] = starts[i];
+      this.pacs.push({ cx, cy, x: cx, y: cy, px: cx, py: cy, t: 0, dir: [1, 0], hue: ballHue(i), name: NAMES[i % NAMES.length], alive: true, power: 0, score: 0 });
+    }
+    this.ghosts = [];
+    for (let i = 0; i < clamp(this.c.ghosts | 0, 0, 5); i++) {
+      const [cx, cy] = [[(this.COLS / 2) | 0, (this.ROWS / 2) | 0], [1, (this.ROWS / 2) | 0], [(this.COLS / 2) | 0, 1], [this.COLS - 2, (this.ROWS / 2) | 0], [(this.COLS / 2) | 0, this.ROWS - 2]][i];
+      this.ghosts.push({ cx, cy, x: cx, y: cy, px: cx, py: cy, t: 0, dir: [0, 1], hue: 350, scared: 0 });
+    }
+    this.speed = 2.6 * (this.c.speed == null ? 1 : this.c.speed);
+    this.ended = false;
+    this.t = 0;
+  },
+
+  buildMaze() {
+    const C = this.COLS, R = this.ROWS;
+    const wall = [];
+    for (let y = 0; y < R; y++) { wall.push(new Array(C).fill(true)); }
+    // recursive backtracker on odd cells
+    const stack = [[1, 1]];
+    wall[1][1] = false;
+    while (stack.length) {
+      const [x, y] = stack[stack.length - 1];
+      const dirs = [[2, 0], [-2, 0], [0, 2], [0, -2]].filter(([dx, dy]) => {
+        const nx = x + dx, ny = y + dy;
+        return nx > 0 && ny > 0 && nx < C - 1 && ny < R - 1 && wall[ny][nx];
+      });
+      if (!dirs.length) { stack.pop(); continue; }
+      const [dx, dy] = dirs[(RND() * dirs.length) | 0];
+      wall[y + dy / 2][x + dx / 2] = false;
+      wall[y + dy][x + dx] = false;
+      stack.push([x + dx, y + dy]);
+    }
+    // a few loops so chases can turn back on themselves
+    for (let k = 0; k < 12; k++) {
+      const x = 1 + ((RND() * (C - 2)) | 0), y = 1 + ((RND() * (R - 2)) | 0);
+      if (wall[y][x] && (x % 2 === 0 || y % 2 === 0)) wall[y][x] = false;
+    }
+    this.wall = wall;
+    this.pellets = [];
+    this.claim = [];
+    for (let y = 0; y < R; y++) {
+      this.pellets.push(new Array(C).fill(false));
+      this.claim.push(new Array(C).fill(0));
+      for (let x = 0; x < C; x++) if (!wall[y][x]) this.pellets[y][x] = true;
+    }
+    // power pellets in the corners
+    for (const [x, y] of [[1, 1], [C - 2, 1], [1, R - 2], [C - 2, R - 2]]) if (!wall[y][x]) this.pellets[y][x] = 'power';
+  },
+
+  open(x, y) { return x >= 0 && y >= 0 && x < this.COLS && y < this.ROWS && !this.wall[y][x]; },
+
+  moveActor(a, want, dt, speed) {
+    // smooth cell-to-cell movement, one cell at a time
+    if (a.t <= 0) {
+      a.cx = a.tx == null ? a.cx : a.tx; a.cy = a.ty == null ? a.cy : a.ty;
+      const [dx, dy] = want(a);
+      a.dir = [dx, dy];
+      a.tx = a.cx + dx; a.ty = a.cy + dy;
+      a.t = 1;
+    }
+    a.t -= dt * speed;
+    const k = 1 - Math.max(0, a.t);
+    a.x = a.px + (a.tx - a.px) * k;
+    a.y = a.py + (a.ty - a.py) * k;
+    if (a.t <= 0) {
+      a.px = a.tx; a.py = a.ty;
+      a.x = a.px; a.y = a.py;
+      a.cx = a.tx; a.cy = a.ty;
+      a.tx = null;
+      a.onCell && a.onCell(a);
+    }
+  },
+
+  step(dt) {
+    this.t += dt;
+    const C = this.COLS, R = this.ROWS;
+    // pac-men choose a direction: pellets first, ghosts avoided
+    for (const p of this.pacs) {
+      if (!p.alive) continue;
+      p.onCell = (a) => {
+        if (this.pellets[a.cy] && this.pellets[a.cy][a.cx]) {
+          const was = this.pellets[a.cy][a.cx];
+          this.pellets[a.cy][a.cx] = false;
+          a.score++;
+          if (was === 'power') { a.power = 6; for (const g of this.ghosts) g.scared = 6; Snd.note(7, 0.12, 'square', 0.16, 1.3); }
+          else if (a.score % 5 === 0) Snd.note(a.score % 12, 0.04, 'triangle', 0.08, 1.5);
+        }
+        if (this.claim[a.cy]) this.claim[a.cy][a.cx] = Math.min(1, (this.claim[a.cy][a.cx] || 0) + 0.6);
+      };
+      this.moveActor(p, (a) => this.pickDir(a), dt, this.speed);
+      if (p.power > 0) p.power -= dt;
+    }
+    // ghosts hunt
+    for (const g of this.ghosts) {
+      if (g.scared > 0) g.scared -= dt;
+      this.moveActor(g, (a) => this.ghostDir(a), dt, this.speed * 0.86);
+    }
+    // contacts
+    for (const p of this.pacs) {
+      if (!p.alive) continue;
+      for (const g of this.ghosts) {
+        if (Math.abs(p.cx - g.cx) + Math.abs(p.cy - g.cy) > 0) continue;
+        if (g.scared > 0) {
+          // eaten ghost: back to the middle
+          g.cx = (C / 2) | 0; g.cy = (R / 2) | 0; g.x = g.px = g.tx = g.cx; g.y = g.py = g.ty = g.cy; g.t = 0;
+          g.scared = 0; p.score += 5;
+          Snd.note(10, 0.14, 'square', 0.2, 1.1);
+        } else {
+          p.alive = false;
+          shards(this.gx + p.cx * this.cell + this.cell / 2, this.gy + p.cy * this.cell + this.cell / 2, p.hue, 12, this.cell * 0.4);
+          Snd.ko();
+          const left = this.pacs.filter(x => x.alive);
+          if (left.length === 1) later(220, () => endMatch(left[0].name, left[0].hue));
+          else if (left.length === 0) later(220, () => endMatch('NOBODY', 265));
+        }
+      }
+    }
+    if (!this.ended && this.t > 90) { this.ended = true; const l = this.pacs.filter(x => x.alive); later(120, () => endMatch(l.length ? l[0].name : 'NOBODY', 265)); }
+    setStat(S.over ? '' : this.pacs.filter(p => p.alive).length + ' pac · ' + this.pacs.reduce((s, p) => s + p.score, 0) + ' eaten');
+  },
+
+  pickDir(a) {
+    const opts = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dy]) => this.open(a.cx + dx, a.cy + dy));
+    if (!opts.length) return a.dir;
+    const back = [-a.dir[0], -a.dir[1]];
+    let best = null, bestScore = -1e9;
+    for (const d of opts) {
+      let s = RND() * 0.4;
+      if (d[0] === back[0] && d[1] === back[1]) s -= 1.2;
+      const nx = a.cx + d[0], ny = a.cy + d[1];
+      if (this.pellets[ny] && this.pellets[ny][nx]) s += 1.4;
+      for (const g of this.ghosts) {
+        const dd = Math.abs(g.cx - nx) + Math.abs(g.cy - ny);
+        if (g.scared <= 0 && dd <= 3) s -= (4 - dd) * 1.1;
+        if (g.scared > 0 && dd <= 4) s += (4 - dd) * 0.5;
+      }
+      if (this.claim[ny] && this.claim[ny][nx] < 0.5) s += 0.5;
+      if (s > bestScore) { bestScore = s; best = d; }
+    }
+    return best || a.dir;
+  },
+
+  ghostDir(a) {
+    const opts = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dy]) => this.open(a.cx + dx, a.cy + dy));
+    if (!opts.length) return a.dir;
+    const back = [-a.dir[0], -a.dir[1]];
+    let tgt = null, bd = 1e9;
+    for (const p of this.pacs) {
+      if (!p.alive) continue;
+      const d = Math.abs(p.cx - a.cx) + Math.abs(p.cy - a.cy);
+      if (d < bd) { bd = d; tgt = p; }
+    }
+    let best = opts[0], bs = 1e9;
+    for (const d of opts) {
+      if (d[0] === back[0] && d[1] === back[1] && opts.length > 1) continue;
+      const nx = a.cx + d[0], ny = a.cy + d[1];
+      const s = tgt ? Math.abs(tgt.cx - nx) + Math.abs(tgt.cy - ny) : RND();
+      if (s < bs) { bs = s; best = d; }
+    }
+    return best;
+  },
+
+  draw() {
+    clearBg();
+    const cs = this.cell, gx = this.gx, gy = this.gy;
+    // the reference's look: light corridors, solid purple blocks, and the
+    // corridor a pac-man has walked turns purple behind it
+    ctx.fillStyle = '#eef1f6';
+    ctx.fillRect(gx, gy, this.COLS * cs, this.ROWS * cs);
+    for (let y = 0; y < this.ROWS; y++) for (let x = 0; x < this.COLS; x++) {
+      const c = this.claim[y][x];
+      if (c > 0 && !this.wall[y][x]) {
+        ctx.fillStyle = 'rgba(74,58,196,' + (0.25 + c * 0.55) + ')';
+        ctx.fillRect(gx + x * cs, gy + y * cs, cs, cs);
+      }
+    }
+    for (let y = 0; y < this.ROWS; y++) for (let x = 0; x < this.COLS; x++) {
+      if (!this.wall[y][x]) continue;
+      ctx.fillStyle = '#3f2fbf';
+      ctx.fillRect(gx + x * cs + 0.5, gy + y * cs + 0.5, cs - 1, cs - 1);
+    }
+    // pellets
+    for (let y = 0; y < this.ROWS; y++) for (let x = 0; x < this.COLS; x++) {
+      const p = this.pellets[y][x];
+      if (!p) continue;
+      ctx.fillStyle = p === 'power' ? '#31d1ff' : '#ffd23f';
+      ctx.beginPath();
+      ctx.arc(gx + x * cs + cs / 2, gy + y * cs + cs / 2, p === 'power' ? cs * 0.26 : cs * 0.1, 0, TAU);
+      ctx.fill();
+    }
+    // ghosts
+    for (const g of this.ghosts) {
+      const x = gx + g.x * cs + cs / 2, y = gy + g.y * cs + cs / 2, r = cs * 0.38;
+      ctx.fillStyle = g.scared > 0 ? '#3b56ff' : '#ff3355';
+      ctx.beginPath();
+      ctx.arc(x, y - r * 0.15, r, Math.PI, 0);
+      ctx.lineTo(x + r, y + r * 0.8);
+      ctx.lineTo(x + r * 0.4, y + r * 0.35);
+      ctx.lineTo(x, y + r * 0.8);
+      ctx.lineTo(x - r * 0.4, y + r * 0.35);
+      ctx.lineTo(x - r, y + r * 0.8);
+      ctx.closePath(); ctx.fill();
+    }
+    // pac-men
+    for (const p of this.pacs) {
+      if (!p.alive) continue;
+      const x = gx + p.x * cs + cs / 2, y = gy + p.y * cs + cs / 2, r = cs * 0.4;
+      const ang = Math.atan2(p.dir[1], p.dir[0]);
+      const mouth = 0.35 + 0.25 * Math.abs(Math.sin(this.t * 9));
+      ctx.fillStyle = hsl(p.hue, 92, 60);
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.arc(x, y, r, ang + mouth, ang - mouth + TAU);
+      ctx.closePath(); ctx.fill();
+    }
+  }
+};
+/* ============================================================
    Mode registry + UI
    ============================================================ */
 const MODES = {
@@ -3691,6 +3932,7 @@ const MODES = {
   multiply: MultiplyMode,
   spinner: SpinnerMode,
   predict: PredictMode,
+  maze: MazeMode,
   ghost: GhostMode,
   rhythmic: RhythmicMode
 };
@@ -3705,7 +3947,8 @@ const META = [
   { key: 'rhythmic', name: 'Rhythmic Mode', sub: 'every bounce plays the next note' },
   { key: 'multiply', name: 'Ball Multiply', sub: 'paddle hits multiply one ball to the limit', tag: 'new' },
   { key: 'spinner', name: 'Spinner Overflow', sub: 'one ball through the spinner fills the ring', tag: 'new' },
-  { key: 'predict', name: 'Will It Multiply?', sub: 'watch the ring - does it multiply?', tag: 'new' }
+  { key: 'predict', name: 'Will It Multiply?', sub: 'watch the ring - does it multiply?', tag: 'new' },
+  { key: 'maze', name: 'Maze Chase', sub: 'eat, paint, dodge the ghosts', tag: 'new' }
 ];
 
 const SOON = ['Crush Split', 'Land Grab', 'Stair Push', 'Picture Reveal 3D',
@@ -4048,6 +4291,9 @@ function buildPanel() {
     html += rowRange('Round length', 'dur', 10, 40, 1, c.dur, 's');
     html += rowRange('Chance it multiplies', 'chance', 0, 100, 10, c.chance, '%');
     html += rowRange('Rings when it does', 'rings', 8, 80, 4, c.rings);
+  } else if (key === 'maze') {
+    html += rowRange('Ghosts', 'ghosts', 0, 5, 1, c.ghosts);
+    html += rowRange('Speed', 'speed', 0.6, 2, 0.1, c.speed);
   } else if (key === 'ghost') {
     html += rowRange('Run length', 'dur', 8, 30, 1, c.dur, 's');
     html += rowRange('Hazard balls', 'hazards', 0, 6, 1, c.hazards);
