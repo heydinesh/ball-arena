@@ -2017,9 +2017,12 @@ const FlagMode = {
   // numbers taken from the reference's own Flag Battle help page:
   // 60 strings per ball at start, cruise 80 px/s, speed-up 4% per second,
   // top speed 3x cruise, a wall bounce pins one more string
-  defaults: { n: 3, strings: 60, cruise: 44, speedup: 1.2, top: 3, bsize: 100, arena: 312 },
+  // win: 'last' = last ball holding a string wins (our original rule);
+  //      'points' = every string you cut scores, first to target wins (reference video 2)
+  defaults: { n: 3, strings: 60, cruise: 44, speedup: 1.2, top: 3, bsize: 100, arena: 312, win: 'last', target: 100 },
   subtitle() {
     const left = this.balls ? this.balls.filter(b => b.alive).length : 0;
+    if (this.c && this.c.win === 'points') return 'first to ' + (this.c.target || 100) + ' cuts wins';
     return 'last ball with a string wins · ' + left + ' left';
   },
 
@@ -2054,6 +2057,9 @@ const FlagMode = {
       this.balls.push(b);
     }
     this.t = 0;
+    this.scores = this.balls.map(() => 0);
+    this.points = this.c.win === 'points';
+    this.target = clamp(this.c.target == null ? 100 : this.c.target | 0, 10, 500);
     checkSpawn(this.balls, this.cx, this.cy, this.R, 'flag n=' + n);
   },
 
@@ -2136,6 +2142,13 @@ const FlagMode = {
           if (segCircle(sx, sy, px, py, a.x, a.y, a.r * 0.62)
               || segSeg([ax0, ay0], [a.x, a.y], [sx, sy], [px, py])) {
             s.alive = false;
+            if (this.points) {
+              const i = this.balls.indexOf(a);
+              if (i >= 0) this.scores[i] = (this.scores[i] || 0) + 1;
+              if (i >= 0 && this.scores[i] >= this.target && !S.over) {
+                later(120, () => endMatch(a.name, a.hue));
+              }
+            }
             spark(lerp(sx, px, 0.5), lerp(sy, py, 0.5), b.hue, 5, 180);
             Snd.note(this.noteI = ((this.noteI | 0) + 1) % 10, 0.07, 'triangle', 0.2, 1.3);
             this.quiet = 0;
@@ -2143,7 +2156,10 @@ const FlagMode = {
           }
         }
       }
-      if (b.strings.every(s => !s.alive) && b.alive) {
+      if (b.strings.every(s => !s.alive) && b.alive && this.points) {
+        // points mode: nobody goes out, a bare ball just gets a fresh fan
+        this.buildStrings(b, this.balls.length);
+      } else if (b.strings.every(s => !s.alive) && b.alive) {
         b.alive = false;
         this.sinceOut = 0;
         shards(b.x, b.y, b.hue, 16, b.r);
@@ -2154,12 +2170,32 @@ const FlagMode = {
         if (left.length === 1) later(240, () => endMatch(left[0].name, left[0].hue));
       }
     }
-    setStat(S.over ? '' : this.balls.filter(x => x.alive).length + ' left');
+    setStat(S.over ? '' : (this.points
+      ? this.balls.map((x, i) => (this.scores[i] || 0)).join(' · ')
+      : this.balls.filter(x => x.alive).length + ' left'));
   },
 
   draw() {
     clearBg();
     drawArena(this.cx, this.cy, this.R, this.hue);
+    if (this.points && this.balls) {
+      // score panel, like the reference: a dot and a count per ball, top left
+      ctx.save();
+      ctx.textAlign = 'left';
+      ctx.font = '700 22px "Segoe UI",system-ui,sans-serif';
+      this.balls.forEach((b, i) => {
+        const y = 74 + i * 34;
+        ctx.fillStyle = hsl(b.hue, 90, 62);
+        ctx.beginPath(); ctx.arc(46, y - 7, 8, 0, TAU); ctx.fill();
+        ctx.fillStyle = 'rgba(240,246,255,.92)';
+        ctx.fillText(String(this.scores[i] || 0), 64, y);
+      });
+      ctx.textAlign = 'center';
+      ctx.font = '800 26px "Segoe UI",system-ui,sans-serif';
+      ctx.fillStyle = 'rgba(235,242,255,.9)';
+      ctx.fillText('First to ' + this.target + ' wins!', W / 2, 64);
+      ctx.restore();
+    }
     for (const b of this.balls) {
       if (!b.alive) continue;
       ctx.save();
@@ -3830,6 +3866,12 @@ function buildPanel() {
     html += rowRange('Fighters', 'n', 2, 8, 1, c.n);
     html += rowRange('Strings per flag', 'strings', 60, 200, 1, c.strings);
     html += rowRange('Speed-up', 'speedup', 0, 30, 0.5, c.speedup, '%/s');
+    html += `<div class="row"><label>Win rule<b>${c.win === 'points' ? 'first to ' + (c.target == null ? 100 : c.target) : 'last one holding'}</b></label>
+      <div class="chips">
+        <div class="chip ${c.win === 'points' ? '' : 'on'}" data-chip="win" data-v="last">Last one holding</div>
+        <div class="chip ${c.win === 'points' ? 'on' : ''}" data-chip="win" data-v="points">Points race</div>
+      </div></div>`;
+    if (c.win === 'points') html += rowRange('Cuts to win', 'target', 20, 300, 10, c.target == null ? 100 : c.target);
     html += rowRange('Ball size', 'bsize', 50, 130, 5, c.bsize == null ? 100 : c.bsize, '%');
     html += rowRange('Arena size', 'arena', 240, 360, 5, c.arena == null ? 312 : c.arena);
   } else if (key === 'escape') {
@@ -3962,7 +4004,7 @@ function buildPanel() {
         : v + suf;
       STORE[key] = Object.assign(cfgFor(key), STORE[key] || {}, { [k]: v });
       saveStore();
-      if (k === 'n' || k === 'strings' || k === 'speedup') { buildPanel(); restart(); return; }
+      if (k === 'n' || k === 'strings' || k === 'speedup' || k === 'target') { buildPanel(); restart(); return; }
       applyLive(k, v);
       if (k === 'dur' || k === 'rings' || k === 'cap' || k === 'hazards' || k === 'sides') { /* read live by the mode */ }
     };
