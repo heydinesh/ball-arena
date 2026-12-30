@@ -731,8 +731,8 @@ function drawBall(b, opt) {
 function drawFace(b, hpShown) {
   const r = b.r;
   const hp = b.maxHp ? clamp(b.hp / b.maxHp, 0, 1) : 1;
-  const hit = (b.hitFlash || 0) > 0.12;
-  const low = hp < 0.3;
+  const hit = (b.faceT || 0) > 0 || (b.hitFlash || 0) > 0.12;
+  const low = hp < 0.35;
   const out = b.alive === false;
   const cy = b.y + (hpShown ? -r * 0.24 : r * 0.02);
   const ex = r * 0.34, ey = r * 0.10;
@@ -742,7 +742,7 @@ function drawFace(b, hpShown) {
   if (out || hit) {
     // squeezed eyes: two small angled strokes
     ctx.strokeStyle = '#10131c';
-    ctx.lineWidth = Math.max(2, r * 0.075);
+    ctx.lineWidth = Math.max(2.4, r * 0.09);
     for (const sx of [-1, 1]) {
       ctx.beginPath();
       ctx.moveTo(b.x + sx * ex - ew * 0.8, cy - ey * 0.6);
@@ -770,8 +770,8 @@ function drawFace(b, hpShown) {
       ctx.lineWidth = Math.max(1.6, r * 0.06);
       for (const sx of [-1, 1]) {
         ctx.beginPath();
-        ctx.moveTo(b.x + sx * ex - ew, cy - ey * 1.5);
-        ctx.lineTo(b.x + sx * ex + ew, cy - ey * 1.9);
+        ctx.moveTo(b.x + sx * ex - ew * 1.1, cy - ey * 1.4);
+        ctx.lineTo(b.x + sx * ex + ew * 1.1, cy - ey * 2.1);
         ctx.stroke();
       }
     }
@@ -786,7 +786,10 @@ function drawFace(b, hpShown) {
     ctx.fillStyle = 'rgba(255,255,255,.55)';
     ctx.beginPath(); ctx.ellipse(b.x - r * 0.03, my + r * 0.03, r * 0.04, r * 0.025, 0, 0, TAU); ctx.fill();
   } else if (low) {
-    ctx.beginPath(); ctx.moveTo(b.x - r * 0.18, my); ctx.lineTo(b.x + r * 0.18, my); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(b.x - r * 0.20, my + r * 0.05);
+    ctx.quadraticCurveTo(b.x, my - r * 0.10, b.x + r * 0.20, my + r * 0.05);
+    ctx.stroke();
   } else {
     ctx.beginPath();
     ctx.arc(b.x, my - r * 0.08, r * 0.2, 0.25 * Math.PI, 0.75 * Math.PI);
@@ -1420,6 +1423,7 @@ const WeaponMode = {
     tgt.hp -= dmg;
     tgt.inv = this.c.inv / 1000;
     tgt.hitFlash = 1;
+    tgt.faceT = 0.65;          // hold the hit expression long enough to read
     const nx = tgt.x - att.x, ny = tgt.y - att.y;
     const d = Math.hypot(nx, ny) || 1;
     const k = 290;
@@ -1459,6 +1463,7 @@ const WeaponMode = {
       b.vx *= 0.999; b.vy *= 0.999;
       if (b.inv > 0) b.inv -= dt;
       if (b.hitFlash > 0) b.hitFlash = Math.max(0, b.hitFlash - dt * 3.2);
+      if (b.faceT > 0) b.faceT = Math.max(0, b.faceT - dt);
       if (b.wgrow > 0) b.wgrow = Math.max(0, b.wgrow - dt * 2);
       if (b.parryCd > 0) b.parryCd -= dt;
       if (b.weapon) b.wa += b.spin * dt;
@@ -1806,6 +1811,12 @@ const EscapeMode = {
 
   step(dt) {
     this.t += dt;
+    if (this.unwinding) {
+      // the release: the rings unwind, drift down and fade out
+      this.unwinding += dt;
+      this.fall = (this.fall || 0) + dt * dt * 900 + dt * 120;
+      for (const r of this.rings) { r.r += dt * 70; r.rot += dt * 2.4; }
+    }
     const b = this.ball;
     const mus = AUDIO.ready && AUDIO.playing;
     const bass = mus ? AUDIO.bass : 0;
@@ -1849,7 +1860,9 @@ const EscapeMode = {
           S.shake = Math.max(S.shake, 4);
           if (this.cur >= this.rings.length) {
             spark(b.x, b.y, 190, 26, 430);
-            later(220, () => endMatch('ESCAPED', 190));
+            this.unwinding = 0.0001;      // the whole ring field lets go
+            S.shake = Math.max(S.shake, 8);
+            later(1750, () => endMatch('ESCAPED', 190));
           }
         } else {
           // pin to the wall, kill the outward speed, then slide toward the opening
@@ -1878,11 +1891,16 @@ const EscapeMode = {
 
   draw() {
     clearBg();
-    ctx.save();
+    if (this.unwinding) {
+      ctx.save();
+      ctx.translate(0, this.fall || 0);
+      ctx.globalAlpha = Math.max(0, 1 - this.unwinding / 1.7);
+    } else {
+      ctx.save();
+    }
     ctx.strokeStyle = 'rgba(255,255,255,.05)';
     ctx.lineWidth = 1;
     ctx.beginPath(); ctx.arc(this.cx, this.cy, 380, 0, TAU); ctx.stroke();
-    ctx.restore();
 
     for (let i = this.rings.length - 1; i >= 0; i--) {
       const r = this.rings[i];
@@ -1900,6 +1918,7 @@ const EscapeMode = {
       ctx.beginPath(); ctx.arc(this.cx, this.cy, rr, a0, a1); ctx.stroke();
       ctx.restore();
     }
+    ctx.restore();
 
     // ball with a short trail
     ctx.save();
@@ -2114,8 +2133,9 @@ const DrawerMode = {
         C.t = 0;
         C.dur = rnd(0.18, 0.42);
         C.next = this.rimPoint(C.a += rnd(0.7, 2.2));
-        // colour walks green -> cyan -> blue -> violet over the run
-        this.stamp(C.prev.x, C.prev.y, C.next.x, C.next.y, 150 + u * 130);
+        // colour cycles every couple of seconds, like the reference
+        const cyc = (this.t * 52) % 360;
+        this.stamp(C.prev.x, C.prev.y, C.next.x, C.next.y, cyc);
       }
       const k = Math.min(1, C.t / C.dur);
       this.pen = { x: lerp(C.prev.x, C.next.x, k), y: lerp(C.prev.y, C.next.y, k) };
@@ -3066,7 +3086,8 @@ function buildPanel() {
           style="width:30px;height:30px;padding:0;border:1px solid var(--line);border-radius:8px;background:none;cursor:pointer">
         <input type="text" data-name="${i}" maxlength="10" value="${(c.names[i] || NAMES[i])}">
         <input type="range" data-bsize="${i}" min="0.6" max="1.8" step="0.1" value="${ballScale(i)}"
-          title="Size for this ball" style="width:56px">
+          title="Size for this ball" style="width:52px">
+        <b data-bsizeval="${i}" style="font-size:10px;color:var(--dim);min-width:26px">${ballScale(i).toFixed(1)}×</b>
         <div class="chip" data-bphoto="${i}" title="Photo for this ball"
           style="padding:6px 8px;${has ? 'border-color:rgba(49,209,255,.6);color:#bdefff' : ''}">${has ? '✓' : '+'}</div>
       </div>`;
@@ -3215,7 +3236,10 @@ function buildPanel() {
   });
   panel.querySelectorAll('[data-bsize]').forEach(inp => {
     inp.oninput = () => {
-      BALLSIZE[Number(inp.dataset.bsize)] = Number(inp.value);
+      const i = Number(inp.dataset.bsize);
+      BALLSIZE[i] = Number(inp.value);
+      const lab = panel.querySelector(`[data-bsizeval="${i}"]`);
+      if (lab) lab.textContent = Number(inp.value).toFixed(1) + '×';
       STORE.sizes = BALLSIZE.map(v => (v == null ? null : v));
       saveStore();
       restart();
