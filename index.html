@@ -3379,6 +3379,142 @@ const MultiplyMode = {
   }
 };
 /* ============================================================
+   MODE 9 — SPINNER OVERFLOW  (a rotating S in the middle multiplies
+   every ball that passes through it; the round ends when the crowd
+   overflows the ring)
+   modelled on reference video 3: "Can ONE ball make it overflow?"
+   ============================================================ */
+const SpinnerMode = {
+  noOverlay: true,
+  key: 'spinner',
+  title: 'Spinner Overflow',
+  hue: 205,
+  defaults: { limit: 250, spin: 90, size: 78, speed: 300, arena: 312, mult: 2 },
+  subtitle() { return 'one ball through the spinner becomes a crowd'; },
+
+  init(cfg) {
+    this.c = Object.assign({}, this.defaults, cfg || {});
+    this.cx = W / 2; this.cy = H / 2 + 6;
+    this.R = clamp(this.c.arena == null ? 312 : this.c.arena, 220, 340);
+    this.limit = clamp(this.c.limit | 0, 50, 900);
+    this.armR = clamp(this.c.size == null ? 78 : this.c.size, 40, 150);
+    this.w = (this.c.spin == null ? 90 : this.c.spin) * Math.PI / 180;   // rad/sec
+    this.mult = clamp(this.c.mult | 0, 2, 4);
+    this.sp = clamp(this.c.speed == null ? 300 : this.c.speed, 120, 700);
+    this.rot = 0;
+    this.balls = [{ x: this.cx + this.R * 0.55, y: this.cy - this.R * 0.4, vx: -this.sp, vy: this.sp * 0.6, r: 13, hue: 200 }];
+    this.burst = false; this.burstT = 0; this.ended = false; this.hits = 0;
+    this.budget = 2;
+  },
+
+  // the S is two half arcs of one circle, opposite each other, spinning
+  arcs() {
+    const a = this.rot, b = this.rot + Math.PI;
+    return [
+      { a0: a - 1.15, a1: a + 1.15 },
+      { a0: b - 1.15, a1: b + 1.15 }
+    ];
+  },
+
+  step(dt) {
+    this.rot += this.w * dt;
+    const list = this.balls, cap = this.limit;
+    this.budget = Math.min(24, this.budget + (0.8 + 0.12 * list.length) * dt);
+    const arcs = this.arcs();
+    for (const b of list) {
+      b.x += b.vx * dt; b.y += b.vy * dt;
+      const dx = b.x - this.cx, dy = b.y - this.cy;
+      const d = Math.hypot(dx, dy) || 1;
+      if (d > this.R - b.r) {                       // outer ring
+        const nx = dx / d, ny = dy / d, dot = b.vx * nx + b.vy * ny;
+        b.vx -= 2 * dot * nx; b.vy -= 2 * dot * ny;
+        b.x = this.cx + nx * (this.R - b.r - 0.5);
+        b.y = this.cy + ny * (this.R - b.r - 0.5);
+      }
+      // the spinner arms: a radial bounce, and a multiplication
+      const ang = Math.atan2(dy, dx);
+      for (const arc of arcs) {
+        let a = ang; while (a < arc.a0) a += TAU; while (a > arc.a1 + TAU) a -= TAU;
+        const onArc = a >= arc.a0 && a <= arc.a1;
+        if (!onArc) continue;
+        if (Math.abs(d - this.armR) > b.r + 5) continue;
+        const nx = dx / d, ny = dy / d;
+        const outward = (d - this.armR) > 0;
+        const dot = b.vx * nx + b.vy * ny;
+        if ((outward && dot < 0) || (!outward && dot > 0)) {
+          b.vx -= 2 * dot * nx; b.vy -= 2 * dot * ny;
+          b.x = this.cx + nx * (this.armR + (outward ? 1 : -1) * (b.r + 1));
+          b.y = this.cy + ny * (this.armR + (outward ? 1 : -1) * (b.r + 1));
+        }
+        if (this.budget >= this.mult - 1 && list.length < cap) {
+          this.hits++;
+          for (let k = 0; k < this.mult - 1 && list.length < cap; k++) {
+            const aa = ang + rnd(-1.2, 1.2);
+            list.push({
+              x: this.cx + Math.cos(ang) * (this.armR + rnd(-6, 6)),
+              y: this.cy + Math.sin(ang) * (this.armR + rnd(-6, 6)),
+              vx: Math.cos(aa) * this.sp * rnd(0.85, 1.1),
+              vy: Math.sin(aa) * this.sp * rnd(0.85, 1.1),
+              r: 12, hue: (200 + list.length * 2.7) % 360
+            });
+          }
+          this.budget -= this.mult - 1;
+          spark(b.x, b.y, b.hue, 3, 140);
+          if (this.hits % 4 === 0) Snd.note(this.hits % 12, 0.05, 'triangle', 0.1, 1.3);
+        }
+        break;
+      }
+      const s = Math.hypot(b.vx, b.vy);
+      if (s < this.sp * 0.7) { b.vx *= this.sp / s; b.vy *= this.sp / s; }
+      else if (s > this.sp * 1.5) { b.vx *= this.sp * 1.5 / s; b.vy *= this.sp * 1.5 / s; }
+    }
+    if (list.length >= cap && !this.burst) {
+      this.burst = true; this.burstT = 0; S.shake = 14;
+      Snd.note(11, 0.5, 'triangle', 0.32, 0.5);
+    }
+    if (this.burst) {
+      this.burstT += dt;
+      for (const b of list) {
+        const dx = b.x - this.cx, dy = b.y - this.cy, d = Math.hypot(dx, dy) || 1;
+        b.vx += dx / d * 900 * dt; b.vy += dy / d * 900 * dt;
+        b.x += b.vx * dt; b.y += b.vy * dt;
+      }
+      if (this.burstT > 1.4 && !this.ended) { this.ended = true; later(160, () => endMatch('OVERFLOW', 205)); }
+    }
+    setStat(S.over ? '' : this.balls.length + ' balls');
+  },
+
+  draw() {
+    clearBg();
+    drawArena(this.cx, this.cy, this.R, this.hue, this.burst ? 1 : 0.6);
+    // the spinning S
+    ctx.save();
+    ctx.strokeStyle = 'rgba(215,228,245,.85)'; ctx.lineWidth = 14; ctx.lineCap = 'round';
+    for (const arc of this.arcs()) {
+      ctx.beginPath(); ctx.arc(this.cx, this.cy, this.armR, arc.a0, arc.a1); ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(230,240,255,.9)';
+    ctx.beginPath(); ctx.arc(this.cx, this.cy, 10, 0, TAU); ctx.fill();
+    ctx.restore();
+    const flat = this.balls.length > 260;
+    for (const b of this.balls) {
+      ctx.fillStyle = hsl(b.hue, 90, 64);
+      if (!flat) { ctx.shadowColor = hsl(b.hue, 100, 60); ctx.shadowBlur = 7; }
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
+    }
+    ctx.shadowBlur = 0;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(232,240,255,.9)';
+    ctx.font = '700 22px "Segoe UI",system-ui,sans-serif';
+    ctx.fillText('Can ONE ball make it overflow?', W / 2, 96);
+    ctx.fillStyle = this.burst ? '#ff4d6d' : '#f2f6ff';
+    ctx.font = '800 40px "Segoe UI",system-ui,sans-serif';
+    ctx.fillText('Balls: ' + this.balls.length, W / 2, H - 92);
+    ctx.restore();
+  }
+};
+/* ============================================================
    Mode registry + UI
    ============================================================ */
 const MODES = {
@@ -3389,6 +3525,7 @@ const MODES = {
   breaker: BreakerMode,
   accumulate: AccumulateMode,
   multiply: MultiplyMode,
+  spinner: SpinnerMode,
   ghost: GhostMode,
   rhythmic: RhythmicMode
 };
@@ -3401,7 +3538,8 @@ const META = [
   { key: 'breaker', name: 'Breaker Mode', sub: 'smash a spiral of glass' },
   { key: 'accumulate', name: 'Accumulate Mode', sub: 'one ball becomes a crowd' },
   { key: 'rhythmic', name: 'Rhythmic Mode', sub: 'every bounce plays the next note' },
-  { key: 'multiply', name: 'Ball Multiply', sub: 'paddle hits multiply one ball to the limit', tag: 'new' }
+  { key: 'multiply', name: 'Ball Multiply', sub: 'paddle hits multiply one ball to the limit', tag: 'new' },
+  { key: 'spinner', name: 'Spinner Overflow', sub: 'one ball through the spinner fills the ring', tag: 'new' }
 ];
 
 const SOON = ['Crush Split', 'Land Grab', 'Stair Push', 'Picture Reveal 3D',
@@ -3728,6 +3866,12 @@ function buildPanel() {
     html += rowRange('Ball speed', 'speed', 150, 700, 10, c.speed);
     html += rowRange('Paddle length', 'paddle', 50, 200, 5, c.paddle);
     html += rowRange('Arena size', 'arena', 240, 340, 5, c.arena);
+  } else if (key === 'spinner') {
+    html += rowRange('Overflow at', 'limit', 100, 900, 25, c.limit);
+    html += rowRange('Spin speed', 'spin', 0, 360, 10, c.spin, '°/s');
+    html += rowRange('Spinner size', 'size', 40, 150, 5, c.size);
+    html += rowRange('Balls per pass', 'mult', 2, 4, 1, c.mult);
+    html += rowRange('Ball speed', 'speed', 150, 600, 10, c.speed);
   } else if (key === 'ghost') {
     html += rowRange('Run length', 'dur', 8, 30, 1, c.dur, 's');
     html += rowRange('Hazard balls', 'hazards', 0, 6, 1, c.hazards);
