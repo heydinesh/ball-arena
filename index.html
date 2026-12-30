@@ -3192,6 +3192,193 @@ const RhythmicMode = {
   }
 };
 /* ============================================================
+   MODE 8 — BALL MULTIPLY  (one ball, every paddle hit multiplies it,
+   the round ends when the count reaches the limit and overflows)
+   modelled on the reference video: two paddles on a bar across the
+   middle, count at the top, LIMIT under it
+   ============================================================ */
+const MultiplyMode = {
+  noOverlay: true,
+  key: 'multiply',
+  title: 'Ball Multiply',
+  hue: 190,
+  defaults: { limit: 900, spawn: 2, speed: 430, paddle: 100, arena: 312 },
+  subtitle() { return 'paddle hits multiply the ball'; },
+
+  init(cfg) {
+    this.c = Object.assign({}, this.defaults, cfg || {});
+    this.cx = W / 2; this.cy = H / 2 + 10;
+    this.R = clamp(this.c.arena == null ? 312 : this.c.arena, 220, 340);
+    this.limit = clamp(this.c.limit | 0, 100, 3000);
+    this.spawnN = clamp(this.c.spawn | 0, 1, 6);
+    this.sp = clamp(this.c.speed == null ? 330 : this.c.speed, 120, 900);
+    this.pw = 15; this.ph = clamp(this.c.paddle == null ? 100 : this.c.paddle, 40, 200);
+    this.px = this.R * 0.68;               // how far out the paddles sit
+    this.cool = [0, 0];                    // a paddle cannot count the same ball twice
+    // the reference grows slowly at first and then runs away, so spawning is
+    // metered: the budget grows with the crowd, which gives that curve
+    this.budget = 2;
+    this.balls = [];
+    this.addBall(this.cx - 70, this.cy, rnd(0, TAU));
+    this.paddles = [{ side: -1, flip: 0 }, { side: 1, flip: 0 }];
+    this.burst = false; this.burstT = 0; this.ended = false; this.hits = 0;
+    this.grid = new Map();
+  },
+
+  addBall(x, y, ang, sp) {
+    const b = {
+      x: clamp(x, this.cx - this.R + 10, this.cx + this.R - 10),
+      y: clamp(y, this.cy - this.R + 10, this.cy + this.R - 10),
+      vx: Math.cos(ang) * (sp || this.sp), vy: Math.sin(ang) * (sp || this.sp),
+      r: 12, hue: (190 + this.balls.length * 2.3) % 360
+    };
+    this.balls.push(b);
+    return b;
+  },
+
+  step(dt) {
+    const list = this.balls;
+    const cap = this.limit;
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      b.x += b.vx * dt; b.y += b.vy * dt;
+      // circle wall
+      const dx = b.x - this.cx, dy = b.y - this.cy;
+      const d = Math.hypot(dx, dy);
+      if (d > this.R - b.r) {
+        const nx = dx / d, ny = dy / d;
+        const dot = b.vx * nx + b.vy * ny;
+        b.vx -= 2 * dot * nx; b.vy -= 2 * dot * ny;
+        b.x = this.cx + nx * (this.R - b.r - 0.5);
+        b.y = this.cy + ny * (this.R - b.r - 0.5);
+      }
+      // paddles: a vertical face at cx +- px that flips the ball back
+      for (const p of this.paddles) {
+        const fx = this.cx + p.side * this.px;
+        const half = this.ph / 2;
+        const within = Math.abs(b.y - this.cy) < half + b.r;
+        // the left paddle's face looks right (a ball arrives moving left), and
+        // the right paddle's face looks left (a ball arrives moving right)
+        const onFace = p.side < 0
+          ? (b.x - b.r <= fx && b.x > fx - this.pw - 2 && b.vx < 0)
+          : (b.x + b.r >= fx && b.x < fx + this.pw + 2 && b.vx > 0);
+        if (within && onFace && this.cool[p.side < 0 ? 0 : 1] <= 0) {
+          b.vx = -b.vx * 1.02;
+          b.x = p.side < 0 ? fx + b.r + 0.6 : fx - b.r - 0.6;
+          p.flip = 1; this.cool[p.side < 0 ? 0 : 1] = 0.04;
+          this.hits++;
+          if (this.balls.length < cap && this.budget >= this.spawnN) {
+            this.budget -= this.spawnN;
+            for (let k = 0; k < this.spawnN && this.balls.length < cap; k++) {
+              this.addBall(b.x, b.y, rnd(0, TAU), this.sp * rnd(0.92, 1.1));
+            }
+            Snd.note(this.hits % 12, 0.05, 'square', 0.12, 1.4);
+            spark(b.x, b.y, b.hue, 4, 160);
+          }
+        }
+      }
+      // keep the pace up
+      const s = Math.hypot(b.vx, b.vy);
+      if (s < this.sp * 0.75) { b.vx *= this.sp / s; b.vy *= this.sp / s; }
+      else if (s > this.sp * 1.6) { b.vx *= this.sp * 1.6 / s; b.vy *= this.sp * 1.6 / s; }
+    }
+    for (const p of this.paddles) if (p.flip > 0) p.flip = Math.max(0, p.flip - dt * 6);
+    for (let i = 0; i < 2; i++) if (this.cool[i] > 0) this.cool[i] -= dt;
+    this.budget = Math.min(60, this.budget + (1 + 0.2 * list.length) * dt);
+
+    // ball-ball: grid broad phase, skipped once the field is saturated
+    if (list.length <= 900) this.collide();
+
+    if (list.length >= cap && !this.burst) {
+      this.burst = true; this.burstT = 0; S.shake = 14;
+      Snd.note(11, 0.5, 'triangle', 0.32, 0.5);
+    }
+    if (this.burst) {
+      this.burstT += dt;
+      for (const b of list) {
+        const dx = b.x - this.cx, dy = b.y - this.cy, d = Math.hypot(dx, dy) || 1;
+        b.vx += dx / d * 900 * dt; b.vy += dy / d * 900 * dt;
+        b.x += b.vx * dt; b.y += b.vy * dt;
+      }
+      if (this.burstT > 1.4 && !this.ended) { this.ended = true; later(160, () => endMatch('OVERFLOW', 190)); }
+    }
+    setStat(S.over ? '' : this.balls.length + ' / ' + this.limit);
+  },
+
+  collide() {
+    const list = this.balls, cs = 30, g = this.grid;
+    g.clear();
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      const k = ((b.x / cs) | 0) + ',' + ((b.y / cs) | 0);
+      let cell = g.get(k); if (!cell) { cell = []; g.set(k, cell); }
+      cell.push(b);
+    }
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      const cx0 = (a.x / cs) | 0, cy0 = (a.y / cs) | 0;
+      for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) {
+        const cell = g.get((cx0 + ox) + ',' + (cy0 + oy));
+        if (!cell) continue;
+        for (const b of cell) {
+          if (b === a) continue;
+          const dx = b.x - a.x, dy = b.y - a.y;
+          const d2 = dx * dx + dy * dy, rr = a.r + b.r;
+          if (d2 > 0.0001 && d2 < rr * rr) {
+            const d = Math.sqrt(d2), nx = dx / d, ny = dy / d;
+            const push = (rr - d) * 0.5;
+            a.x -= nx * push; a.y -= ny * push;
+            b.x += nx * push; b.y += ny * push;
+            const va = a.vx * nx + a.vy * ny, vb = b.vx * nx + b.vy * ny;
+            const t = va - vb;
+            if (t > 0) { a.vx -= t * nx; a.vy -= t * ny; b.vx += t * nx; b.vy += t * ny; }
+          }
+        }
+      }
+    }
+  },
+
+  draw() {
+    clearBg();
+    drawArena(this.cx, this.cy, this.R, this.hue, this.burst ? 1 : 0.6);
+    // the bar and its two paddles
+    ctx.save();
+    ctx.strokeStyle = 'rgba(190,205,230,.35)'; ctx.lineWidth = 8;
+    ctx.beginPath(); ctx.moveTo(this.cx - this.px - 34, this.cy); ctx.lineTo(this.cx + this.px + 34, this.cy); ctx.stroke();
+    for (const p of this.paddles) {
+      const fx = this.cx + p.side * this.px;
+      const tilt = p.flip * 0.5 * -p.side;
+      ctx.save(); ctx.translate(fx, this.cy); ctx.rotate(tilt);
+      ctx.fillStyle = '#6b7791'; ctx.strokeStyle = '#c8d3e6'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.roundRect ? ctx.roundRect(-this.pw / 2, -this.ph / 2, this.pw, this.ph, 5)
+        : ctx.rect(-this.pw / 2, -this.ph / 2, this.pw, this.ph);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#ff8a3d';
+      ctx.fillRect(p.side < 0 ? this.pw / 2 - 3 : -this.pw / 2, -this.ph / 2, 3, this.ph);
+      ctx.restore();
+    }
+    ctx.restore();
+    // balls
+    const flat = this.balls.length > 260;
+    for (const b of this.balls) {
+      ctx.fillStyle = hsl(b.hue, 92, 66);
+      if (!flat) { ctx.shadowColor = hsl(b.hue, 100, 62); ctx.shadowBlur = 8; }
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
+    }
+    ctx.shadowBlur = 0;
+    // the count, like the reference: big number, limit under it
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = this.burst ? '#ff4d6d' : '#f2f6ff';
+    ctx.font = '800 64px "Segoe UI",system-ui,sans-serif';
+    ctx.fillText(String(this.balls.length), W / 2, 128);
+    ctx.fillStyle = 'rgba(220,230,255,.55)';
+    ctx.font = '700 20px "Segoe UI",system-ui,sans-serif';
+    ctx.fillText('LIMIT ' + this.limit.toLocaleString('en-US'), W / 2, 158);
+    ctx.restore();
+  }
+};
+/* ============================================================
    Mode registry + UI
    ============================================================ */
 const MODES = {
@@ -3201,6 +3388,7 @@ const MODES = {
   drawer: DrawerMode,
   breaker: BreakerMode,
   accumulate: AccumulateMode,
+  multiply: MultiplyMode,
   ghost: GhostMode,
   rhythmic: RhythmicMode
 };
@@ -3212,7 +3400,8 @@ const META = [
   { key: 'drawer', name: 'Drawer Mode', sub: 'permanent strokes, mirrored into patterns' },
   { key: 'breaker', name: 'Breaker Mode', sub: 'smash a spiral of glass' },
   { key: 'accumulate', name: 'Accumulate Mode', sub: 'one ball becomes a crowd' },
-  { key: 'rhythmic', name: 'Rhythmic Mode', sub: 'every bounce plays the next note' }
+  { key: 'rhythmic', name: 'Rhythmic Mode', sub: 'every bounce plays the next note' },
+  { key: 'multiply', name: 'Ball Multiply', sub: 'paddle hits multiply one ball to the limit', tag: 'new' }
 ];
 
 const SOON = ['Crush Split', 'Land Grab', 'Stair Push', 'Picture Reveal 3D',
@@ -3533,6 +3722,12 @@ function buildPanel() {
     html += rowRange('Balls', 'balls', 1, 3, 1, c.balls);
   } else if (key === 'accumulate') {
     html += rowRange('Crowd size', 'cap', 200, 1500, 50, c.cap);
+  } else if (key === 'multiply') {
+    html += rowRange('Limit', 'limit', 300, 3000, 100, c.limit);
+    html += rowRange('Balls per hit', 'spawn', 1, 6, 1, c.spawn);
+    html += rowRange('Ball speed', 'speed', 150, 700, 10, c.speed);
+    html += rowRange('Paddle length', 'paddle', 50, 200, 5, c.paddle);
+    html += rowRange('Arena size', 'arena', 240, 340, 5, c.arena);
   } else if (key === 'ghost') {
     html += rowRange('Run length', 'dur', 8, 30, 1, c.dur, 's');
     html += rowRange('Hazard balls', 'hazards', 0, 6, 1, c.hazards);
