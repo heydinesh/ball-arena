@@ -128,6 +128,19 @@
   @media (max-width:920px){.brand{display:none}#modeName{max-width:24vw}}
   #modeStat{font-size:11px;letter-spacing:.08em;color:var(--dim);margin-left:2px;flex:1 1 auto;
     min-width:0;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;white-space:nowrap}
+  /* ---------- colour picker ---------- */
+  #picker{position:fixed;z-index:60;width:212px;padding:10px;border-radius:12px;
+    background:#0d1018;border:1px solid rgba(255,255,255,.12);box-shadow:0 20px 60px rgba(0,0,0,.65);
+    display:none;flex-direction:column;gap:8px}
+  #picker.show{display:flex}
+  #pickSV{width:190px;height:120px;border-radius:8px;cursor:crosshair;touch-action:none;display:block}
+  #pickHue{width:190px;height:14px;border-radius:7px;cursor:pointer;touch-action:none;display:block}
+  #picker .prow{display:flex;gap:6px;align-items:center}
+  #pickHex{flex:1;min-width:0;background:rgba(255,255,255,.06);border:1px solid var(--line);
+    color:var(--txt);border-radius:7px;padding:6px 8px;font-size:11px;font-family:inherit}
+  #picker .psw{display:grid;grid-template-columns:repeat(8,1fr);gap:4px}
+  #picker .psw i{height:16px;border-radius:4px;cursor:pointer;box-shadow:0 0 0 1px rgba(255,255,255,.12)}
+  .swatchBtn{width:30px;height:30px;padding:0;border:1px solid var(--line);border-radius:8px;cursor:pointer}
 </style>
 </head>
 <body>
@@ -175,6 +188,12 @@
   </div></div>
 
   <div id="panel"></div>
+  <div id="picker">
+    <canvas id="pickSV" width="190" height="120"></canvas>
+    <canvas id="pickHue" width="190" height="14"></canvas>
+    <div class="prow"><input id="pickHex" maxlength="7" spellcheck="false"><div id="pickPrev" style="width:30px;height:26px;border-radius:6px;box-shadow:0 0 0 1px rgba(255,255,255,.2)"></div></div>
+    <div class="psw" id="pickSw"></div>
+  </div>
 </div>
 <script>
 'use strict';
@@ -197,6 +216,8 @@ const HUES  = [196, 348, 48, 142, 272, 22, 168, 312];
 const BALLPHOTO = [];   // one optional picture per fighter, picked by the user
 const BALLHUE = [];     // one optional colour per fighter, picked by the user
 const BALLSIZE = [];    // one optional size per fighter (0.6 = small, 1.8 = big)
+const BALLSAT = [];     // saturation per fighter, from the colour picker
+const BALLVAL = [];     // lightness per fighter, from the colour picker
 const BALLTEX = [];     // one optional texture per fighter: stripes, dots, checker, gradient, gloss
 const BALLTEXS = [];    // texture scale per fighter
 const TEX_KINDS = ['none', 'stripes', 'dots', 'checker', 'gradient', 'gloss'];
@@ -206,7 +227,7 @@ function drawBallTexture(b, kind) {
   const sc = Math.max(6, r * 0.5 * (BALLTEXS[b.id] || 1));
   ctx.save();
   ctx.beginPath(); ctx.arc(b.x, b.y, r * 0.9, 0, TAU); ctx.clip();
-  ctx.globalAlpha = 0.38;
+  ctx.globalAlpha = b.__hasPhoto ? 0.22 : 0.38;   // texture sits on top of a photo, gently
   if (kind === 'stripes') {
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = Math.max(2, r * 0.16);
@@ -696,30 +717,34 @@ function drawArena(cx, cy, R, hue, alpha) {
     ctx.restore();
   }
 
-  ctx.strokeStyle = hsl(hue, 90, 62, 0.16);
-  ctx.lineWidth = 22;
+  ctx.strokeStyle = hsl(hue, 80, 58, 0.10);
+  ctx.lineWidth = 16;
   ctx.lineJoin = 'round';
-  arenaPath(cx, cy, R - 6); ctx.stroke();
+  arenaPath(cx, cy, R - 4); ctx.stroke();
 
-  ctx.strokeStyle = hsl(hue, 95, 68, 0.9);
-  ctx.lineWidth = 2.5;
-  ctx.shadowColor = hsl(hue, 100, 60); ctx.shadowBlur = 18;
+  ctx.strokeStyle = hsl(hue, 85, 62, 0.75);
+  ctx.lineWidth = 2;
+  ctx.shadowColor = hsl(hue, 90, 55, 0.5); ctx.shadowBlur = 5;
   arenaPath(cx, cy, R); ctx.stroke();
+  ctx.shadowBlur = 0;
   ctx.restore();
 }
 
 function drawBall(b, opt) {
   const o = opt || {};
+  b.__hasPhoto = !!((BALLPHOTO[b.id] && BALLPHOTO[b.id].img) || (S.opts.photoBalls && PHOTO.ready && PHOTO.img));
   const flash = b.hitFlash || 0;
   ctx.save();
-  ctx.shadowColor = hsl(b.hue, 100, 60, 0.9);
+  const bSat = b.sat != null ? b.sat : 96;      // from the colour picker
+  const bLit = b.lit != null ? b.lit : 60;
+  ctx.shadowColor = hsl(b.hue, bSat, bLit, 0.9);
   ctx.shadowBlur = o.flat ? 0 : 26 + flash * 30;
   const g = ctx.createRadialGradient(
     b.x - b.r * 0.34, b.y - b.r * 0.38, b.r * 0.08,
     b.x, b.y, b.r);
-  g.addColorStop(0, hsl(b.hue, 100, 84));
-  g.addColorStop(0.45, hsl(b.hue, 96, 60));
-  g.addColorStop(1, hsl(b.hue, 92, 33));
+  g.addColorStop(0, hsl(b.hue, Math.min(100, bSat + 4), Math.min(94, bLit + 24)));
+  g.addColorStop(0.45, hsl(b.hue, bSat, bLit));
+  g.addColorStop(1, hsl(b.hue, Math.max(30, bSat - 4), Math.max(10, bLit - 27)));
   ctx.fillStyle = g;
   ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
   ctx.shadowBlur = 0;
@@ -771,7 +796,7 @@ function drawBall(b, opt) {
     ctx.globalAlpha = 1;
   }
   // rim
-  ctx.strokeStyle = hsl(b.hue, 100, 88, 0.75);
+  ctx.strokeStyle = hsl(b.hue, Math.min(100, bSat), Math.min(94, bLit + 28), 0.75);
   ctx.lineWidth = Math.max(1.4, b.r * 0.055);
   ctx.beginPath(); ctx.arc(b.x, b.y, b.r * 0.94, 0, TAU); ctx.stroke();
 
@@ -1489,7 +1514,7 @@ const WeaponMode = {
         y: this.cy + Math.sin(a) * rad,
         vx: Math.cos(a + Math.PI / 2) * sp,
         vy: Math.sin(a + Math.PI / 2) * sp,
-        r: r0 * ballScale(i), m: (r0 * ballScale(i)) * (r0 * ballScale(i)),
+        r0: r0, r: r0 * ballScale(i), m: (r0 * ballScale(i)) * (r0 * ballScale(i)),
         hue: ballHue(i),
         name: (c.names && c.names[i]) || NAMES[i % NAMES.length],
         hp: c.hp, maxHp: c.hp, alive: true,
@@ -1781,7 +1806,7 @@ const FlagMode = {
       const b = {
         id: i, x: this.cx + Math.cos(a) * rad, y: this.cy + Math.sin(a) * rad,
         vx: Math.cos(a + Math.PI / 2) * 235, vy: Math.sin(a + Math.PI / 2) * 235,
-        r: r0 * ballScale(i), m: (r0 * ballScale(i)) * (r0 * ballScale(i)), hue: ballHue(i),
+        r0: r0, r: r0 * ballScale(i), m: (r0 * ballScale(i)) * (r0 * ballScale(i)), hue: ballHue(i),
         name: (this.c.names && this.c.names[i]) || NAMES[i % NAMES.length],
         alive: true, hitFlash: 0, strings: []
       };
@@ -2925,6 +2950,8 @@ function saveStore() {
 }
 if (STORE.opts) Object.assign(S.opts, STORE.opts);
 if (Array.isArray(STORE.colours)) STORE.colours.forEach((h, i) => { if (h != null) BALLHUE[i] = h; });
+if (Array.isArray(STORE.sats)) STORE.sats.forEach((v, i) => { if (v != null) BALLSAT[i] = v; });
+if (Array.isArray(STORE.vals)) STORE.vals.forEach((v, i) => { if (v != null) BALLVAL[i] = v; });
 if (Array.isArray(STORE.sizes)) STORE.sizes.forEach((v, i) => { if (v != null) BALLSIZE[i] = v; });
 if (Array.isArray(STORE.tex)) STORE.tex.forEach((v, i) => { if (v) BALLTEX[i] = v; });
 if (Array.isArray(STORE.texs)) STORE.texs.forEach((v, i) => { if (v != null) BALLTEXS[i] = v; });
@@ -3199,18 +3226,27 @@ function buildPanel() {
     html += `<div class="row"><label>Fighter names <span style="font-size:10px">+ photo</span></label><div class="names">`;
     for (let i = 0; i < n; i++) {
       const has = BALLPHOTO[i] && BALLPHOTO[i].img;
-      html += `<div style="display:flex;gap:4px;align-items:center">
-        <input type="color" data-bhue="${i}" value="${hueToHex(ballHue(i))}" title="Colour for this ball"
-          style="width:30px;height:30px;padding:0;border:1px solid var(--line);border-radius:8px;background:none;cursor:pointer">
-        <input type="text" data-name="${i}" maxlength="10" value="${(c.names[i] || NAMES[i])}">
-        <input type="range" data-bsize="${i}" min="0.6" max="1.8" step="0.1" value="${ballScale(i)}"
-          title="Size for this ball" style="width:52px">
-        <b data-bsizeval="${i}" style="font-size:10px;color:var(--dim);min-width:26px">${ballScale(i).toFixed(1)}×</b>
-        <select data-btex="${i}" title="Texture for this ball" style="padding:4px 5px;font-size:10px">
-          ${TEX_KINDS.map(k => `<option value="${k}" ${((BALLTEX[i] || 'none') === k) ? 'selected' : ''}>${k}</option>`).join('')}
-        </select>
-        <div class="chip" data-bphoto="${i}" title="Photo for this ball"
-          style="padding:6px 8px;${has ? 'border-color:rgba(49,209,255,.6);color:#bdefff' : ''}">${has ? '✓' : '+'}</div>
+      html += `<div style="border:1px solid var(--line);border-radius:9px;padding:6px 7px;margin-bottom:6px">
+        <div style="display:flex;gap:5px;align-items:center">
+          <input type="button" data-bhue="${i}" value="" title="Colour for this ball"
+            class="swatchBtn" style="width:26px;height:26px;background:${hueToHex(ballHue(i))}">
+          <input type="text" data-name="${i}" maxlength="10" value="${(c.names[i] || NAMES[i])}" style="flex:1;min-width:0">
+          <div data-bphoto="${i}" title="Photo for this ball"
+            style="width:28px;height:28px;flex:0 0 auto;border-radius:6px;cursor:pointer;
+            border:1px solid ${has ? 'rgba(49,209,255,.7)' : 'var(--line)'};
+            background:${has ? `#111 url('${BALLPHOTO[i].img.src}') center/cover` : 'rgba(255,255,255,.05)'};
+            display:flex;align-items:center;justify-content:center;font-size:13px;color:var(--dim)">${has ? '' : '+'}</div>
+          ${has ? `<div data-bphotoclr="${i}" title="Remove this ball's photo"
+            style="cursor:pointer;color:var(--dim);font-size:13px;padding:0 1px">×</div>` : ''}
+        </div>
+        <div style="display:flex;gap:5px;align-items:center;margin-top:5px">
+          <input type="range" data-bsize="${i}" min="0.6" max="1.8" step="0.1" value="${ballScale(i)}"
+            title="Size for this ball" style="flex:1;min-width:0">
+          <b data-bsizeval="${i}" style="font-size:10px;color:var(--dim);min-width:24px">${ballScale(i).toFixed(1)}×</b>
+          <select data-btex="${i}" title="Texture for this ball" style="padding:3px 4px;font-size:10px;width:64px">
+            ${TEX_KINDS.map(k => `<option value="${k}" ${((BALLTEX[i] || 'none') === k) ? 'selected' : ''}>${k}</option>`).join('')}
+          </select>
+        </div>
       </div>`;
     }
     html += `</div><div class="chips" style="margin-top:7px"><div class="chip" id="btnRandCol">Randomize colours</div></div></div>`;
@@ -3246,8 +3282,9 @@ function buildPanel() {
       if (lbl) lbl.textContent = v + suf;
       STORE[key] = Object.assign(cfgFor(key), STORE[key] || {}, { [k]: v });
       saveStore();
-      if (k === 'n') buildPanel();
-      restart();
+      if (k === 'n') { buildPanel(); restart(); return; }   // roster change needs new balls
+      applyLive(k, v);
+      if (k === 'dur' || k === 'rings' || k === 'cap' || k === 'hazards' || k === 'sides') { /* read live by the mode */ }
     };
   });
   panel.querySelectorAll('[data-chip]').forEach(ch => {
@@ -3261,6 +3298,8 @@ function buildPanel() {
       STORE[key] = Object.assign(cfgFor(key), STORE[key] || {}, patch);
       saveStore();
       buildPanel();
+      if (k === 'bg') { S.bgId = resolveBg(v); return; }     // background swaps live
+      if (k === 'sym') { applyLive('sym', v); return; }      // symmetry applies live
       restart();
     };
   });
@@ -3330,6 +3369,13 @@ function buildPanel() {
       if (f) f.click();
     };
   });
+  panel.querySelectorAll('[data-bphotoclr]').forEach(ch => {
+    ch.onclick = (ev) => {
+      ev.stopPropagation();
+      delete BALLPHOTO[Number(ch.dataset.bphotoclr)];
+      buildPanel();
+    };
+  });
   const bf = el('ballFile');
   if (bf) bf.onchange = () => {
     const file = bf.files && bf.files[0];
@@ -3342,26 +3388,35 @@ function buildPanel() {
         BALLPHOTO[idx] = { img: im, name: file.name };
         pendingBall = -1;
         buildPanel();
-        restart();
       };
       im.src = fr.result;
     };
     fr.readAsDataURL(file);
   };
   panel.querySelectorAll('[data-bhue]').forEach(inp => {
-    inp.oninput = () => {
-      BALLHUE[Number(inp.dataset.bhue)] = hexToHue(inp.value);
+    const i = Number(inp.dataset.bhue);
+    inp.type = 'button';
+    inp.className = 'swatchBtn';
+    inp.value = '';
+    inp.style.background = hueToHex(ballHue(i));
+    inp.onclick = () => openPicker(inp, hueToHex(ballHue(i)), hex => {
+      const hsv = hexToHsv(hex);
+      BALLHUE[i] = hsv.h;
+      BALLSAT[i] = Math.max(12, hsv.s * 100);
+      BALLVAL[i] = 18 + hsv.v * 62;
       STORE.colours = BALLHUE.map(h => (h == null ? null : Math.round(h)));
+      STORE.sats = BALLSAT.map(v => (v == null ? null : Math.round(v)));
+      STORE.vals = BALLVAL.map(v => (v == null ? null : Math.round(v)));
       saveStore();
-      restart();
-    };
+      applyBallLook();
+      inp.style.background = hex;
+    });
   });
   panel.querySelectorAll('[data-btex]').forEach(sel => {
     sel.onchange = () => {
       BALLTEX[Number(sel.dataset.btex)] = sel.value;
       STORE.tex = BALLTEX.map(v => v || null);
       saveStore();
-      restart();
     };
   });
   panel.querySelectorAll('[data-bsize]').forEach(inp => {
@@ -3372,7 +3427,7 @@ function buildPanel() {
       if (lab) lab.textContent = Number(inp.value).toFixed(1) + '×';
       STORE.sizes = BALLSIZE.map(v => (v == null ? null : v));
       saveStore();
-      restart();
+      applyBallLook();
     };
   });
   panel.querySelectorAll('[data-arena]').forEach(ch => {
@@ -3380,36 +3435,63 @@ function buildPanel() {
       ARENA.shape = ch.dataset.arena;
       if (ARENA.shape === 'polygon' && !ARENA.sides) ARENA.sides = 6;
       STORE.arena = { shape: ARENA.shape, sides: ARENA.sides, hue: ARENA.hue, tex: ARENA.tex };
-      saveStore(); buildPanel(); restart();
+      saveStore(); buildPanel();
     };
   });
   panel.querySelectorAll('[data-arex]').forEach(ch => {
     ch.onclick = () => {
       ARENA.tex = ch.dataset.arex;
       STORE.arena = { shape: ARENA.shape, sides: ARENA.sides, hue: ARENA.hue, tex: ARENA.tex };
-      saveStore(); buildPanel(); restart();
+      saveStore(); buildPanel();
     };
   });
   const as = el('arenaSides');
   if (as) as.oninput = () => {
     ARENA.sides = Number(as.value) || 6;
     ARENA.shape = 'polygon';
-    STORE.arena = { shape: ARENA.shape, sides: ARENA.sides, hue: ARENA.hue };
-    saveStore(); restart();
+    STORE.arena = { shape: ARENA.shape, sides: ARENA.sides, hue: ARENA.hue, tex: ARENA.tex };
+    saveStore();
   };
   const ac = el('arenaCol');
-  if (ac) ac.oninput = () => {
+  if (ac) {
+    ac.type = 'button';
+    ac.className = 'swatchBtn';
+    ac.value = '';
+    ac.style.background = hueToHex(ARENA.hue == null ? MODES[key].hue : ARENA.hue);
+    ac.onclick = () => openPicker(ac, hueToHex(ARENA.hue == null ? MODES[key].hue : ARENA.hue), hex => {
+      ARENA.hue = hexToHue(hex);
+      ac.style.background = hex;
+      STORE.arena = { shape: ARENA.shape, sides: ARENA.sides, hue: ARENA.hue, tex: ARENA.tex };
+      saveStore();
+    });
+  }
+  if (false) {
     ARENA.hue = hexToHue(ac.value);
-    STORE.arena = { shape: ARENA.shape, sides: ARENA.sides, hue: ARENA.hue };
-    saveStore(); restart();
+    STORE.arena = { shape: ARENA.shape, sides: ARENA.sides, hue: ARENA.hue, tex: ARENA.tex };
+    saveStore();
   };
+  const svEl = el('pickSV'), hueEl = el('pickHue'), hexEl = el('pickHex');
+  if (svEl && !svEl.dataset.ready) { svEl.onpointerdown = pickerDrag('sv'); svEl.dataset.ready = '1'; }
+  if (hueEl && !hueEl.dataset.ready) { hueEl.onpointerdown = pickerDrag('hue'); hueEl.dataset.ready = '1'; }
+  if (hexEl && !hexEl.dataset.ready) {
+    hexEl.oninput = () => {
+      const v = hexEl.value.trim();
+      if (/^#[0-9a-f]{6}$/i.test(v)) {
+        const hsv = hexToHsv(v);
+        PICKER.h = hsv.h; PICKER.s = hsv.s; PICKER.v = hsv.v;
+        paintPicker();
+        if (PICKER.onChange) PICKER.onChange(v);
+      }
+    };
+    hexEl.dataset.ready = '1';
+  }
   const rc = el('btnRandCol');
   if (rc) rc.onclick = () => {
     const n = clamp(cfgFor(key).n, 2, 8);
     const base = rnd(0, 360);
     for (let i = 0; i < n; i++) BALLHUE[i] = (base + i * (360 / Math.max(3, n)) + rnd(-14, 14) + 360) % 360;
     STORE.colours = BALLHUE.map(h => (h == null ? null : Math.round(h)));
-    saveStore(); buildPanel(); restart();
+    saveStore(); buildPanel(); applyBallLook();
   };
   const ot = el('ovrText');
   if (ot) {
@@ -3451,10 +3533,16 @@ function buildPanel() {
     };
   });
   const oc = el('ovrCol');
-  if (oc) oc.oninput = () => {
-    if (!addRun({ c: oc.value })) { OVR.colour = oc.value; saveOvr(); }
-    buildPanel();
-  };
+  if (oc) {
+    oc.type = 'button';
+    oc.className = 'swatchBtn';
+    oc.value = '';
+    oc.style.background = OVR.colour || '#ffffff';
+    oc.onclick = () => openPicker(oc, OVR.colour || '#ffffff', hex => {
+      if (!addRun({ c: hex })) { OVR.colour = hex; saveOvr(); }
+      oc.style.background = hex;
+    });
+  }
   const os = el('ovrSize');
   if (os) os.oninput = () => {
     const v = Number(os.value) || 1;
@@ -3467,11 +3555,12 @@ function buildPanel() {
       cur.names[i] = inp.value.toUpperCase().slice(0, 10) || NAMES[i];
       STORE[key] = Object.assign(STORE[key] || {}, { names: cur.names });
       saveStore();
+      if (S.mode && S.mode.balls && S.mode.balls[i]) S.mode.balls[i].name = cur.names[i];
     };
-    inp.onblur = () => restart();
+    inp.onblur = () => {};
   });
   const br = el('btnRestart');
-  if (br) br.onclick = () => { restart(); closePanel(); };
+  if (br) br.onclick = () => { restart(); };
   const bra = el('btnResetAll');
   if (bra) bra.onclick = () => { resetAll(); };
 }
@@ -3514,12 +3603,14 @@ function startRun() {
 
 function restart() {
   if (!S.mode) return;
+  const keepScroll = panel ? panel.scrollTop : 0;
   if (usesMusic(S.modeKey)) {
     if (AUDIO.ready) { try { AUDIO.el.currentTime = 0; } catch (e) {} audioPlay(); }
     else audioStop();
   } else audioStop();
   startRun();
   buildPanel();
+  if (panel) panel.scrollTop = keepScroll;
 }
 
 const AGAIN_LABEL = {
@@ -3655,11 +3746,118 @@ cv.addEventListener('pointerup', () => {
 });
 cv.addEventListener('pointercancel', () => { textDrag = null; cv.style.cursor = 'default'; });
 
+/* ---------------- colour picker (saturation square + hue bar) ---------------- */
+const PICKER = { open: false, h: 0, s: 1, v: 1, onChange: null, anchor: null };
+function hsvToHex(h, s, v) {
+  const c = v * s, x = c * (1 - Math.abs(((h / 60) % 2) - 1)), m = v - c;
+  let r = 0, g = 0, b = 0;
+  if (h < 60) { r = c; g = x; } else if (h < 120) { r = x; g = c; }
+  else if (h < 180) { g = c; b = x; } else if (h < 240) { g = x; b = c; }
+  else if (h < 300) { r = x; b = c; } else { r = c; b = x; }
+  const to = n => Math.round((n + m) * 255).toString(16).padStart(2, '0');
+  return '#' + to(r) + to(g) + to(b);
+}
+function hexToHsv(hex) {
+  const n = parseInt(String(hex).replace('#', ''), 16) || 0;
+  const r = ((n >> 16) & 255) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  let h = 0;
+  if (d) {
+    if (mx === r) h = 60 * (((g - b) / d) % 6);
+    else if (mx === g) h = 60 * ((b - r) / d + 2);
+    else h = 60 * ((r - g) / d + 4);
+  }
+  if (h < 0) h += 360;
+  return { h, s: mx ? d / mx : 0, v: mx };
+}
+function paintPicker() {
+  const sv = el('pickSV'), hb = el('pickHue');
+  if (!sv || !hb) return;
+  const g = sv.getContext('2d');
+  const w = sv.width, hgt = sv.height;
+  g.fillStyle = hsvToHex(PICKER.h, 1, 1); g.fillRect(0, 0, w, hgt);
+  const gw = g.createLinearGradient(0, 0, w, 0);
+  gw.addColorStop(0, 'rgba(255,255,255,1)'); gw.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gw; g.fillRect(0, 0, w, hgt);
+  const gb = g.createLinearGradient(0, 0, 0, hgt);
+  gb.addColorStop(0, 'rgba(0,0,0,0)'); gb.addColorStop(1, 'rgba(0,0,0,1)');
+  g.fillStyle = gb; g.fillRect(0, 0, w, hgt);
+  g.strokeStyle = '#fff'; g.lineWidth = 2;
+  g.beginPath(); g.arc(PICKER.s * w, (1 - PICKER.v) * hgt, 6, 0, TAU); g.stroke();
+  const hc = hb.getContext('2d');
+  const gh = hc.createLinearGradient(0, 0, hb.width, 0);
+  for (let i = 0; i <= 6; i++) gh.addColorStop(i / 6, hsvToHex(i * 60, 1, 1));
+  hc.fillStyle = gh; hc.fillRect(0, 0, hb.width, hb.height);
+  hc.strokeStyle = '#fff'; hc.lineWidth = 2;
+  hc.beginPath(); hc.arc((PICKER.h / 360) * hb.width, hb.height / 2, 6, 0, TAU); hc.stroke();
+  const hex = hsvToHex(PICKER.h, PICKER.s, PICKER.v);
+  const hx = el('pickHex'); if (hx && document.activeElement !== hx) hx.value = hex;
+  const pv = el('pickPrev'); if (pv) pv.style.background = hex;
+  return hex;
+}
+function pickerEmit() {
+  const hex = paintPicker();
+  if (PICKER.onChange) PICKER.onChange(hex);
+}
+function openPicker(anchor, hex, onChange) {
+  const box = el('picker');
+  const hsv = hexToHsv(hex || '#ffffff');
+  PICKER.h = hsv.h; PICKER.s = hsv.s; PICKER.v = hsv.v;
+  PICKER.onChange = onChange; PICKER.anchor = anchor;
+  box.classList.add('show');
+  const r = anchor.getBoundingClientRect();
+  box.style.left = Math.max(8, Math.min(innerWidth - 226, r.left - 90)) + 'px';
+  box.style.top = Math.max(8, Math.min(innerHeight - 260, r.bottom + 8)) + 'px';
+  const sw = el('pickSw');
+  if (sw && !sw.dataset.ready) {
+    sw.innerHTML = ['#ffffff', '#ff2d55', '#ffd23f', '#31d1ff', '#00e08a', '#b06bff', '#ff7a1a', '#101318']
+      .map(c => `<i data-c="${c}" style="background:${c}"></i>`).join('');
+    sw.querySelectorAll('i').forEach(i => i.onclick = () => {
+      const h2 = hexToHsv(i.dataset.c);
+      PICKER.h = h2.h; PICKER.s = h2.s; PICKER.v = h2.v;
+      pickerEmit();
+    });
+    sw.dataset.ready = '1';
+  }
+  paintPicker();
+  PICKER.open = true;
+}
+function closePicker() { const b = el('picker'); if (b) b.classList.remove('show'); PICKER.open = false; }
+function pickerDrag(which) {
+  const sv = el('pickSV'), hb = el('pickHue');
+  const apply = (e) => {
+    if (which === 'sv') {
+      const r = sv.getBoundingClientRect();
+      PICKER.s = clamp((e.clientX - r.left) / r.width, 0, 1);
+      PICKER.v = 1 - clamp((e.clientY - r.top) / r.height, 0, 1);
+    } else {
+      const r = hb.getBoundingClientRect();
+      PICKER.h = clamp((e.clientX - r.left) / r.width, 0, 1) * 359.9;
+    }
+    pickerEmit();
+  };
+  return (e) => {
+    e.preventDefault();
+    apply(e);
+    const move = ev => apply(ev);
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+}
+document.addEventListener('pointerdown', e => {
+  if (!PICKER.open) return;
+  const box = el('picker');
+  if (box.contains(e.target) || (PICKER.anchor && PICKER.anchor.contains(e.target))) return;
+  closePicker();
+});
+
 /* ---------------- reset everything ---------------- */
 function resetAll() {
   try { localStorage.removeItem('ballarena.v1'); localStorage.removeItem('ballarena.speed'); } catch (e) {}
   Object.keys(STORE).forEach(k => delete STORE[k]);
   BALLHUE.length = 0; BALLSIZE.length = 0; BALLPHOTO.length = 0;
+  BALLSAT.length = 0; BALLVAL.length = 0;
   BALLTEX.length = 0; BALLTEXS.length = 0;
   PHOTO.img = null; PHOTO.ready = false; PHOTO.name = '';
   PHOTO.dots = []; PHOTO.chain = []; PHOTO.segs = [];
@@ -3672,12 +3870,14 @@ function resetAll() {
   S.userSpeed = 1; speedSel.value = '1';
   S.paused = false; syncPause();
   setFormat('9:16');
-  closePanel();
-  S.running = false; S.mode = null; S.over = true;
-  home.classList.add('show');
-  buildHome();
+  // stay where he is: same mode, panel still open, just default values
+  if (S.modeKey) {
+    restart();
+    buildPanel();
+  } else {
+    buildHome();
+  }
   setStat('');
-  ctx.fillStyle = '#05060b'; ctx.fillRect(0, 0, W, H);
 }
 btnRec.onclick = toggleRec;
 btnModes.onclick = () => {
@@ -3705,6 +3905,30 @@ btnRand.onclick = () => {
   buildPanel();
 };
 function closePanel() { panel.classList.remove('show'); }
+
+/* settings must land on the running match, not restart it */
+function applyBallLook() {
+  const m = S.mode;
+  if (!m || !m.balls) return;
+  m.balls.forEach(b => {
+    const i = b.id != null ? b.id : 0;
+    if (BALLHUE[i] != null) b.hue = BALLHUE[i];
+    if (BALLSAT[i] != null) b.sat = BALLSAT[i];
+    if (BALLVAL[i] != null) b.lit = BALLVAL[i];
+    const sc = ballScale(i);
+    if (b.r0) { b.r = b.r0 * sc; b.m = b.r * b.r; }
+  });
+}
+function applyLive(key, v) {
+  const m = S.mode;
+  if (!m) return;
+  if (m.c) m.c[key] = v;
+  if (key === 'dmg' && m.balls) m.balls.forEach(b => { if (b.wdmg != null) b.wdmg = v * (0.6 + 0.4 * ballScale(b.id || 0)); });
+  if (key === 'hp' && m.balls) m.balls.forEach(b => { b.maxHp = v; b.hp = Math.min(b.hp, v); });
+  if (key === 'spin' && m.balls) m.balls.forEach(b => { b.spin = (v * Math.PI / 180) * ((b.id % 2) ? 1 : -1); });
+  if (key === 'wlen' && m.balls) m.balls.forEach(b => { b.wlen = v * (0.85 + 0.15 * ballScale(b.id || 0)); });
+  if (key === 'sym' && m.c) m.c.sym = v;
+}
 
 document.addEventListener('keydown', e => {
   if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
