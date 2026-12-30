@@ -499,12 +499,23 @@ function drawBall(b, opt) {
   if (S.opts.photoBalls && PHOTO.ready && PHOTO.img) {
     ctx.save();
     ctx.beginPath(); ctx.arc(b.x, b.y, b.r * 0.99, 0, TAU); ctx.clip();
-    const ar = PHOTO.img.width / PHOTO.img.height;
-    let iw = b.r * 2, ih = iw / ar;
-    if (ih < b.r * 2) { ih = b.r * 2; iw = ih * ar; }
-    ctx.drawImage(PHOTO.img, b.x - iw / 2, b.y - ih / 2, iw, ih);
-    ctx.fillStyle = hsl(b.hue, 100, 55, 0.06);
+    // every fighter gets its own crop of the picture, so no two balls look the same
+    const IW = PHOTO.img.width, IH = PHOTO.img.height;
+    const id = (b.id == null ? 0 : b.id) % 9;
+    const zx = 0.52, zy = 0.52;
+    const cw = IW * zx, ch = IH * zy;
+    const col = id % 3, row = Math.floor(id / 3);
+    const sx0 = (IW - cw) * (col / 2);
+    const sy0 = (IH - ch) * (row / 2);
+    const side = b.r * 2;
+    ctx.drawImage(PHOTO.img, sx0, sy0, cw, ch, b.x - side / 2, b.y - side / 2, side, side);
+    ctx.fillStyle = hsl(b.hue, 100, 55, 0.10);
     ctx.fillRect(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2);
+    ctx.restore();
+    ctx.save();
+    ctx.strokeStyle = hsl(b.hue, 100, 60);
+    ctx.lineWidth = Math.max(3, b.r * 0.13);
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r - ctx.lineWidth / 2, 0, TAU); ctx.stroke();
     ctx.restore();
   }
 
