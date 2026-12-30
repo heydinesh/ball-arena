@@ -67,6 +67,11 @@
   .hero p{margin:7px 0 0;color:var(--dim);font-size:13px;max-width:52ch;line-height:1.5}
   .sec{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--dim);
     margin:26px 0 12px}
+  .filt{display:flex;gap:7px;flex-wrap:wrap;margin:0 0 6px}
+  .filt .chip{font-size:11.5px;padding:7px 12px}
+  .gsec{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--dim);
+    margin:20px 0 10px;display:flex;align-items:center;gap:8px}
+  .gsec i{flex:1;height:1px;background:var(--line);font-style:normal}
   .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:13px}
   .card{position:relative;display:flex;gap:11px;padding:11px;border-radius:14px;cursor:pointer;
     background:linear-gradient(160deg,var(--panel2),var(--panel));
@@ -236,10 +241,11 @@
         <span id="statSoon">0</span> coming soon
       </div>
     </div>
-    <div class="sec">Ready to record</div>
-    <div class="grid" id="grid"></div>
-    <div class="sec">Coming soon</div>
-    <div class="grid" id="gridSoon"></div>
+    <div class="filt" id="filt"></div>
+    <div id="homeGroups"></div>
+    <div class="sec" id="soonHead" style="cursor:pointer;user-select:none">Coming soon <span id="soonCount"></span> <span style="opacity:.6">▾</span></div>
+    <div class="grid" id="gridSoon" style="display:none"></div>
+    <div class="grid" id="grid" style="display:none"></div>
   </div></div>
 
   <div id="panel"></div>
@@ -3938,17 +3944,17 @@ const MODES = {
 };
 
 const META = [
-  { key: 'weapon', name: 'Weapon Ball Battle', sub: '3 styles · armed balls, one survivor', tag: '3 styles' },
-  { key: 'flag', name: 'Flag Battle', sub: 'strings get cut, last one holding wins' },
-  { key: 'escape', name: 'Escape Mode', sub: 'nested spinning rings, one gap each' },
-  { key: 'drawer', name: 'Drawer Mode', sub: 'permanent strokes, mirrored into patterns' },
-  { key: 'breaker', name: 'Breaker Mode', sub: 'smash a spiral of glass' },
-  { key: 'accumulate', name: 'Accumulate Mode', sub: 'one ball becomes a crowd' },
-  { key: 'rhythmic', name: 'Rhythmic Mode', sub: 'every bounce plays the next note' },
-  { key: 'multiply', name: 'Ball Multiply', sub: 'paddle hits multiply one ball to the limit', tag: 'new' },
-  { key: 'spinner', name: 'Spinner Overflow', sub: 'one ball through the spinner fills the ring', tag: 'new' },
-  { key: 'predict', name: 'Will It Multiply?', sub: 'watch the ring - does it multiply?', tag: 'new' },
-  { key: 'maze', name: 'Maze Chase', sub: 'eat, paint, dodge the ghosts', tag: 'new' }
+  { key: 'weapon', group: 'Battles', name: 'Weapon Ball Battle', sub: '3 styles · armed balls, one survivor', tag: '3 styles' },
+  { key: 'flag', group: 'Battles', name: 'Flag Battle', sub: 'strings get cut, last one holding wins' },
+  { key: 'escape', group: 'Survival', name: 'Escape Mode', sub: 'nested spinning rings, one gap each' },
+  { key: 'drawer', group: 'Draw & rhythm', name: 'Drawer Mode', sub: 'permanent strokes, mirrored into patterns' },
+  { key: 'breaker', group: 'Survival', name: 'Breaker Mode', sub: 'smash a spiral of glass' },
+  { key: 'accumulate', group: 'Multiply', name: 'Accumulate Mode', sub: 'one ball becomes a crowd' },
+  { key: 'rhythmic', group: 'Draw & rhythm', name: 'Rhythmic Mode', sub: 'every bounce plays the next note' },
+  { key: 'multiply', group: 'Multiply', name: 'Ball Multiply', sub: 'paddle hits multiply one ball to the limit', tag: 'new' },
+  { key: 'spinner', group: 'Multiply', name: 'Spinner Overflow', sub: 'one ball through the spinner fills the ring', tag: 'new' },
+  { key: 'predict', group: 'Multiply', name: 'Will It Multiply?', sub: 'watch the ring - does it multiply?', tag: 'new' },
+  { key: 'maze', group: 'Survival', name: 'Maze Chase', sub: 'eat, paint, dodge the ghosts', tag: 'new' }
 ];
 
 const SOON = ['Crush Split', 'Land Grab', 'Stair Push', 'Picture Reveal 3D',
@@ -4106,19 +4112,49 @@ function paintMini(kind, c) {
   }
 }
 
+let HOME_FILTER = 'All';
+function modeCard(m) {
+  const card = document.createElement('div');
+  card.className = 'card';
+  card.innerHTML = `<canvas width="140" height="140"></canvas>
+    <div class="txt"><div class="nm">${m.name}</div><div class="sub">${m.sub}</div></div>
+    ${m.tag ? `<div class="tag">${m.tag}</div>` : ''}`;
+  paintMini(m.key, card.querySelector('canvas'));
+  card.onclick = () => openMode(m.key);
+  return card;
+}
 function buildHome() {
-  const grid = el('grid'), gridSoon = el('gridSoon');
-  grid.innerHTML = '';
-  META.forEach((m, i) => {
-    const card = document.createElement('div');
-    card.className = 'card';
-    card.innerHTML = `<canvas width="140" height="140"></canvas>
-      <div class="txt"><div class="nm">${m.name}</div><div class="sub">${m.sub}</div></div>
-      `;
-    paintMini(m.key, card.querySelector('canvas'));
-    card.onclick = () => openMode(m.key);
-    grid.appendChild(card);
+  const grid = el('grid'), gridSoon = el('gridSoon'), wrap = el('homeGroups');
+  const groups = ['All', ...Array.from(new Set(META.map(m => m.group)))];
+  const filt = el('filt');
+  filt.innerHTML = '';
+  groups.forEach(g => {
+    const c = document.createElement('div');
+    c.className = 'chip' + (HOME_FILTER === g ? ' on' : '');
+    c.textContent = g;
+    c.onclick = () => { HOME_FILTER = g; buildHome(); };
+    filt.appendChild(c);
   });
+  wrap.innerHTML = '';
+  const shown = HOME_FILTER === 'All' ? META : META.filter(m => m.group === HOME_FILTER);
+  if (HOME_FILTER === 'All') {
+    const order = Array.from(new Set(META.map(m => m.group)));
+    order.forEach(g => {
+      const head = document.createElement('div');
+      head.className = 'gsec';
+      head.innerHTML = `<span>${g}</span><i></i>`;
+      wrap.appendChild(head);
+      const gr = document.createElement('div');
+      gr.className = 'grid';
+      META.filter(m => m.group === g).forEach(m => gr.appendChild(modeCard(m)));
+      wrap.appendChild(gr);
+    });
+  } else {
+    const gr = document.createElement('div');
+    gr.className = 'grid';
+    shown.forEach(m => gr.appendChild(modeCard(m)));
+    wrap.appendChild(gr);
+  }
   gridSoon.innerHTML = '';
   SOON.forEach(n => {
     const card = document.createElement('div');
@@ -4131,6 +4167,12 @@ function buildHome() {
   });
   el('statModes').textContent = META.length;
   el('statSoon').textContent = SOON.length;
+  el('soonCount').textContent = '(' + SOON.length + ')';
+  el('soonHead').onclick = () => {
+    const open = gridSoon.style.display !== 'none';
+    gridSoon.style.display = open ? 'none' : '';
+    el('soonHead').querySelector('span:last-child').textContent = open ? '▾' : '▴';
+  };
 }
 
 /* ---------------- settings panel ---------------- */
