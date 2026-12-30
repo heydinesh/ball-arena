@@ -742,7 +742,7 @@ function frame(now) {
   drawNums();
   ctx.restore();
 
-  if (S.over) drawWinOverlay();
+  if (S.over && !(S.mode && S.mode.noOverlay)) drawWinOverlay();
   if (S.paused && !S.over) {
     ctx.save();
     ctx.fillStyle = 'rgba(0,0,0,.5)'; ctx.fillRect(0, 0, W, H);
@@ -763,7 +763,7 @@ function frame(now) {
 const PHOTO = {
   img: null, ready: false, name: '',
   gw: 0, gh: 0, gray: null, col: null,
-  chain: [], segs: [], n: 0
+  chain: [], segs: [], dots: [], n: 0, gwUsed: 0, ghUsed: 0
 };
 
 function photoLoad(file, done) {
@@ -811,12 +811,12 @@ function photoAnalyse() {
       const gy = -gray[i - GW - 1] - 2 * gray[i - GW] - gray[i - GW + 1]
         + gray[i + GW - 1] + 2 * gray[i + GW] + gray[i + GW + 1];
       const m = Math.hypot(gx, gy);
-      if (m > 0.30) pts.push({ x: x / (GW - 1), y: y / (GH - 1), m });
+      if (m > 0.24) pts.push({ x: x / (GW - 1), y: y / (GH - 1), m });
     }
   }
   // keep the strongest edges, then chain neighbours into stroke runs
   pts.sort((a, b) => b.m - a.m);
-  const keep = pts.slice(0, 1200);
+  const keep = pts.slice(0, 1600);
   const used = new Array(keep.length).fill(false);
   const segs = [];
   const LINK = 0.055;
@@ -845,6 +845,45 @@ function photoAnalyse() {
   PHOTO.segs = segs;
   PHOTO.n = segs.length;
   PHOTO.chain = keep;
+
+  // full-colour dot field: every cell of the image, in pen-sweep order,
+  // sized by how much detail is there so edges stay crisp
+  const mag = new Float32Array(GW * GH);
+  let maxM = 0.0001;
+  for (let y = 1; y < GH - 1; y++) {
+    for (let x = 1; x < GW - 1; x++) {
+      const i = y * GW + x;
+      const gx = -gray[i - GW - 1] - 2 * gray[i - 1] - gray[i + GW - 1]
+        + gray[i - GW + 1] + 2 * gray[i + 1] + gray[i + GW + 1];
+      const gy = -gray[i - GW - 1] - 2 * gray[i - GW] - gray[i - GW + 1]
+        + gray[i + GW - 1] + 2 * gray[i + GW] + gray[i + GW + 1];
+      const m = Math.hypot(gx, gy);
+      mag[i] = m;
+      if (m > maxM) maxM = m;
+    }
+  }
+  const dots = [];
+  for (let y = 0; y < GH; y++) {
+    const row = [];
+    for (let x = 0; x < GW; x++) {
+      const i = y * GW + x;
+      const e = Math.min(1, mag[i] / maxM * 2.4);
+      const lum = gray[i];
+      const h1 = Math.sin((x * 12.9898 + y * 78.233)) * 43758.5453;
+      const h2 = Math.sin((x * 39.3468 + y * 11.135)) * 24634.6345;
+      const jx = ((h1 - Math.floor(h1)) - 0.5) * 0.55 / GW;
+      const jy = ((h2 - Math.floor(h2)) - 0.5) * 0.55 / GH;
+      row.push({
+        x: x / (GW - 1) + jx, y: y / (GH - 1) + jy,
+        r: col[i * 3], g: col[i * 3 + 1], b: col[i * 3 + 2],
+        s: 0.30 + (1 - lum) * 0.85 + e * 0.45
+      });
+    }
+    if (y % 2) row.reverse();
+    for (const d of row) dots.push(d);
+  }
+  PHOTO.dots = dots;
+  PHOTO.gwUsed = GW; PHOTO.ghUsed = GH;
 }
 
 /* colour of the photo at a normalised point, brightened for neon look */
@@ -853,11 +892,18 @@ function photoColourAt(nx, ny, boost) {
   const x = Math.round(clamp(nx, 0, 1) * (PHOTO.gw - 1));
   const y = Math.round(clamp(ny, 0, 1) * (PHOTO.gh - 1));
   const i = (y * PHOTO.gw + x) * 3;
-  const b = boost == null ? 1.15 : boost;
-  const r = Math.min(255, Math.round(PHOTO.col[i] * b + 24));
-  const g = Math.min(255, Math.round(PHOTO.col[i + 1] * b + 24));
-  const bl = Math.min(255, Math.round(PHOTO.col[i + 2] * b + 24));
-  return `rgb(${r},${g},${bl})`;
+  let r = PHOTO.col[i], g = PHOTO.col[i + 1], b = PHOTO.col[i + 2];
+  // keep the photo's real colour, just lift the very dark pixels so the line stays visible
+  const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+  if (lum < 70) {
+    const k = 70 / Math.max(10, lum);
+    r = Math.min(255, r * k); g = Math.min(255, g * k); b = Math.min(255, b * k);
+  }
+  const boost2 = boost == null ? 1.06 : boost;
+  r = Math.min(255, Math.round(r * boost2));
+  g = Math.min(255, Math.round(g * boost2));
+  b = Math.min(255, Math.round(b * boost2));
+  return `rgb(${r},${g},${b})`;
 }
 
 /* average colour, used for ball tints */
@@ -973,7 +1019,7 @@ function endMatch(name, hue) {
   S.winT = 0;
   S.shake = 16;
   Snd.win();
-  confetti();
+  if (!(S.mode && S.mode.noOverlay)) confetti();
   if (typeof showAgain === 'function') showAgain(true);
 }
 
@@ -1436,6 +1482,7 @@ const FlagMode = {
    MODE 3 — ESCAPE  (nested rotating rings, one gap each)
    ============================================================ */
 const EscapeMode = {
+  noOverlay: true,
   key: 'escape',
   title: 'Escape Mode',
   hue: 142,
@@ -1595,7 +1642,7 @@ const EscapeMode = {
     ctx.font = '800 12px "Segoe UI",system-ui,sans-serif';
     ctx.textAlign = 'center';
     ctx.fillStyle = 'rgba(255,255,255,.32)';
-    ctx.fillText('ESCAPE  ·  ' + Math.min(this.cur, this.rings.length) + ' / ' + this.rings.length + ' RINGS'
+    if (!S.over) ctx.fillText('ESCAPE  ·  ' + Math.min(this.cur, this.rings.length) + ' / ' + this.rings.length + ' RINGS'
       + (AUDIO.ready && AUDIO.playing ? '  ·  ' + AUDIO.name.toUpperCase().slice(0, 22) : ''), W / 2, 56);
     ctx.restore();
   }
@@ -1607,10 +1654,11 @@ const EscapeMode = {
 const DRAW_FAMS = ['rose', 'lissajous', 'spiro', 'waves', 'spiral', 'scribble', 'polygon', 'photo'];
 
 const DrawerMode = {
+  noOverlay: true,
   key: 'drawer',
   title: 'Drawer Mode',
   hue: 272,
-  defaults: { sym: 6, dur: 26, family: 'random' },
+  defaults: { sym: 1, dur: 26, family: 'random' },
 
   label() {
     const n = {
@@ -1710,6 +1758,22 @@ const DrawerMode = {
     this.strokes++;
   },
 
+  dot(x, y, col, rad) {
+    const sym = Math.max(1, this.c.sym | 0);
+    const l = this.lctx;
+    l.save();
+    l.fillStyle = col;
+    for (let k = 0; k < sym; k++) {
+      const a = k * TAU / sym;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const rx = (x - this.cx) * ca - (y - this.cy) * sa + this.cx;
+      const ry = (x - this.cx) * sa + (y - this.cy) * ca + this.cy;
+      l.beginPath(); l.arc(rx, ry, rad, 0, TAU); l.fill();
+    }
+    l.restore();
+    this.strokes++;
+  },
+
   step(dt) {
     this.t += dt;
     const u = Math.min(1, this.t / this.c.dur);
@@ -1753,24 +1817,24 @@ const DrawerMode = {
     } else if (this.fam === 'polygon') {
       // drawn every frame in draw()
     } else if (this.fam === 'photo') {
-      const segs = PHOTO.segs || [];
-      if (!segs.length) { this.pen = { x: this.cx, y: this.cy }; }
+      const dots = PHOTO.dots || [];
+      if (!dots.length) { this.pen = { x: this.cx, y: this.cy }; }
       else {
         const ar = PHOTO.img.width / PHOTO.img.height;
-        const S1 = this.R * 1.86;
+        const S1 = this.R * 1.94;
         const sx = ar >= 1 ? S1 : S1 * ar;
         const sy = ar >= 1 ? S1 / ar : S1;
-        const idx = Math.min(segs.length - 1, Math.floor(u * segs.length));
+        const cell = sx / Math.max(1, PHOTO.gwUsed - 1);
+        const idx = Math.min(dots.length - 1, Math.floor(u * dots.length));
         for (let i = this.lastIdx; i <= idx; i++) {
-          const g2 = segs[i];
-          this.stamp(
-            this.cx + (g2.ax - 0.5) * sx, this.cy + (g2.ay - 0.5) * sy,
-            this.cx + (g2.bx - 0.5) * sx, this.cy + (g2.by - 0.5) * sy,
-            photoColourAt(g2.cx, g2.cy, 1.5));
+          const d = dots[i];
+          const px = this.cx + (d.x - 0.5) * sx;
+          const py = this.cy + (d.y - 0.5) * sy;
+          this.dot(px, py, photoColourAt(d.x, d.y, 1.0), cell * 0.72 * d.s);
         }
         this.lastIdx = idx + 1;
-        const g3 = segs[idx];
-        this.pen = { x: this.cx + (g3.bx - 0.5) * sx, y: this.cy + (g3.by - 0.5) * sy };
+        const dd = dots[idx];
+        this.pen = { x: this.cx + (dd.x - 0.5) * sx, y: this.cy + (dd.y - 0.5) * sy };
       }
         } else {
       const p = this.pointAt(u);
@@ -1837,7 +1901,7 @@ const DrawerMode = {
     ctx.font = '800 12px "Segoe UI",system-ui,sans-serif';
     ctx.textAlign = 'center';
     ctx.fillStyle = 'rgba(255,255,255,.32)';
-    ctx.fillText('DRAWER  ·  ' + this.label().toUpperCase() + '  ·  ' + pct + '%', W / 2, 56);
+    if (!S.over) ctx.fillText('DRAWER  ·  ' + this.label().toUpperCase() + '  ·  ' + pct + '%', W / 2, 56);
     ctx.restore();
   }
 };
@@ -1846,6 +1910,7 @@ const DrawerMode = {
    MODE 5 — BREAKER  (smash a spiral of glass cells)
    ============================================================ */
 const BreakerMode = {
+  noOverlay: true,
   key: 'breaker',
   title: 'Breaker Mode',
   hue: 190,
@@ -1939,7 +2004,7 @@ const BreakerMode = {
     ctx.font = '800 12px "Segoe UI",system-ui,sans-serif';
     ctx.textAlign = 'center';
     ctx.fillStyle = 'rgba(255,255,255,.3)';
-    ctx.fillText('BREAKER  ·  ' + this.broken + ' / ' + this.total + ' BROKEN', W / 2, 56);
+    if (!S.over) ctx.fillText('BREAKER  ·  ' + this.broken + ' / ' + this.total + ' BROKEN', W / 2, 56);
     ctx.restore();
   }
 };
@@ -1948,6 +2013,7 @@ const BreakerMode = {
    MODE 6 — ACCUMULATE  (one ball becomes a crowd)
    ============================================================ */
 const AccumulateMode = {
+  noOverlay: true,
   key: 'accumulate',
   title: 'Accumulate Mode',
   hue: 22,
@@ -2029,7 +2095,7 @@ const AccumulateMode = {
     ctx.font = '800 12px "Segoe UI",system-ui,sans-serif';
     ctx.textAlign = 'center';
     ctx.fillStyle = 'rgba(255,255,255,.3)';
-    ctx.fillText('ACCUMULATE  ·  ' + this.balls.length + ' BALLS', W / 2, 56);
+    if (!S.over) ctx.fillText('ACCUMULATE  ·  ' + this.balls.length + ' BALLS', W / 2, 56);
     ctx.restore();
   }
 };
@@ -2367,7 +2433,12 @@ function restart() {
   buildPanel();
 }
 
+const AGAIN_LABEL = {
+  weapon: 'Fight again', flag: 'Fight again', drawer: 'Draw again',
+  escape: 'Run again', breaker: 'Break again', accumulate: 'Again'
+};
 function showAgain(v) {
+  again.textContent = AGAIN_LABEL[S.modeKey] || 'Again';
   again.classList.toggle('show', !!v);
 }
 again.onclick = () => { restart(); };
