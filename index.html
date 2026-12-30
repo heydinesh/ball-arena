@@ -1761,7 +1761,7 @@ const EscapeMode = {
 /* ============================================================
    MODE 4 — DRAWER  (permanent strokes, mirrored)
    ============================================================ */
-const DRAW_FAMS = ['rose', 'lissajous', 'spiro', 'waves', 'spiral', 'scribble', 'polygon', 'photo'];
+const DRAW_FAMS = ['rose', 'lissajous', 'spiro', 'waves', 'spiral', 'scribble', 'polygon', 'chord', 'photo'];
 
 const DrawerMode = {
   noOverlay: true,
@@ -1773,7 +1773,7 @@ const DrawerMode = {
   label() {
     const n = {
       rose: 'mandala', lissajous: 'lissajous', spiro: 'spirograph', waves: 'wave rows',
-      spiral: 'spiral', scribble: 'scribble', polygon: 'polygon rings', photo: 'your photo'
+      spiral: 'spiral', scribble: 'scribble', polygon: 'polygon rings', chord: 'chord web', photo: 'your photo'
     };
     return (n[this.fam] || 'pattern') + ' · ' + this.c.sym + '×';
   },
@@ -1807,6 +1807,10 @@ const DrawerMode = {
     this.lctx.clip();
 
     this.t = 0; this.strokes = 0; this.noteI = 0; this.lastIdx = 0;
+    if (this.fam === 'chord') {
+      const a0 = rnd(0, TAU);
+      this.chord = { a: a0, t: 0, dur: rnd(0.2, 0.4), prev: this.rimPoint(a0), next: this.rimPoint(a0 + rnd(0.7, 2.2)) };
+    }
     this.pen = this.pointAt(0);
     this.lastPt = { x: this.pen.x, y: this.pen.y };
     if (this.fam === 'scribble') {
@@ -1816,6 +1820,10 @@ const DrawerMode = {
       this.lastPt = { x: this.pen.x, y: this.pen.y };
     }
     this.waveX = 0;
+  },
+
+  rimPoint(a) {
+    return { x: this.cx + Math.cos(a) * this.R * 0.96, y: this.cy + Math.sin(a) * this.R * 0.96 };
   },
 
   pointAt(u) {
@@ -1924,6 +1932,19 @@ const DrawerMode = {
         this.stamp(x0, y0, x1, y1, (hue + i * 6) % 360);
       }
       this.pen = { x: x1, y: this.cy };
+    } else if (this.fam === 'chord') {
+      const C = this.chord;
+      C.t += dt;
+      if (C.t >= C.dur) {
+        C.prev = C.next;
+        C.t = 0;
+        C.dur = rnd(0.18, 0.42);
+        C.next = this.rimPoint(C.a += rnd(0.7, 2.2));
+        // colour walks green -> cyan -> blue -> violet over the run
+        this.stamp(C.prev.x, C.prev.y, C.next.x, C.next.y, 150 + u * 130);
+      }
+      const k = Math.min(1, C.t / C.dur);
+      this.pen = { x: lerp(C.prev.x, C.next.x, k), y: lerp(C.prev.y, C.next.y, k) };
     } else if (this.fam === 'polygon') {
       // drawn every frame in draw()
     } else if (this.fam === 'photo') {
@@ -2054,6 +2075,20 @@ const BreakerMode = {
   },
 
   step(dt) {
+    if (this.crowd) {
+      for (const c of this.crowd) {
+        c.x += c.vx * dt; c.y += c.vy * dt;
+        const dx = c.x - this.cx, dy = c.y - this.cy;
+        const d = Math.hypot(dx, dy);
+        if (d + c.r > this.R) {
+          const nx = dx / (d || 1), ny = dy / (d || 1);
+          c.x = this.cx + nx * (this.R - c.r);
+          c.y = this.cy + ny * (this.R - c.r);
+          const vn = c.vx * nx + c.vy * ny;
+          if (vn > 0) { c.vx -= 2 * vn * nx; c.vy -= 2 * vn * ny; }
+        }
+      }
+    }
     for (const b of this.balls) {
       b.x += b.vx * dt; b.y += b.vy * dt;
       bounceCircle(b, this.cx, this.cy, this.R, 1, (bb, nx, ny, vn) => {
@@ -2075,6 +2110,17 @@ const BreakerMode = {
           if (this.broken >= this.total) {
             pulse(this.cx, this.cy, 190, 40, this.R, 0.7);
             S.shake = 14;
+            // the end burst: a crowd of small balls floods out of the middle
+            this.crowd = [];
+            for (let i = 0; i < 150; i++) {
+              const a = rnd(0, TAU), s2 = rnd(90, 430);
+              this.crowd.push({
+                x: this.cx + Math.cos(a) * rnd(0, 26),
+                y: this.cy + Math.sin(a) * rnd(0, 26),
+                vx: Math.cos(a) * s2, vy: Math.sin(a) * s2,
+                r: rnd(4, 9), hue: (180 + rnd(0, 120)) % 360
+              });
+            }
             later(260, () => endMatch('CLEARED', 190));
           }
         }
@@ -2098,6 +2144,16 @@ const BreakerMode = {
       ctx.stroke();
     }
     ctx.restore();
+    if (this.crowd) {
+      ctx.save();
+      for (const c of this.crowd) {
+        ctx.fillStyle = hsl(c.hue, 90, 66, 0.95);
+        ctx.shadowColor = hsl(c.hue, 100, 62, 0.8);
+        ctx.shadowBlur = 10;
+        ctx.beginPath(); ctx.arc(c.x, c.y, c.r, 0, TAU); ctx.fill();
+      }
+      ctx.restore();
+    }
     for (const b of this.balls) {
       ctx.save();
       ctx.shadowColor = '#7ff3ff'; ctx.shadowBlur = 24;
@@ -2195,6 +2251,316 @@ const AccumulateMode = {
   }
 };
 /* ============================================================
+   MODE 7 — GHOST ESCAPE  (a ghost ball retraces an earlier path
+   and webs the arena; dotted polygon walls, hazard balls)
+   ============================================================ */
+const GhostMode = {
+  noOverlay: true,
+  key: 'ghost',
+  title: 'Ghost Escape',
+  hue: 196,
+  defaults: { dur: 18, hazards: 3, sides: 8 },
+  subtitle() { return 'ghost trail'; },
+
+  init(cfg) {
+    this.c = Object.assign({}, this.defaults, cfg || {});
+    this.cx = W / 2; this.cy = H / 2 + 20; this.R = 300;
+    this.sides = clamp(this.c.sides | 0, 6, 10);
+    this.rot = rnd(0, TAU);
+    this.inr = this.R * Math.cos(Math.PI / this.sides);
+    this.t = 0;
+    this.dur = Math.max(6, this.c.dur || 18);
+
+    const a = rnd(0, TAU);
+    this.ball = {
+      x: this.cx + Math.cos(a) * 50, y: this.cy + Math.sin(a) * 50,
+      vx: Math.cos(a + 1.7) * 430, vy: Math.sin(a + 1.7) * 430,
+      r: 15, hue: 196
+    };
+
+    this.haz = [];
+    const n = clamp(this.c.hazards | 0, 0, 6);
+    for (let i = 0; i < n; i++) {
+      const b = rnd(0, TAU), rr = rnd(80, this.R * 0.62);
+      this.haz.push({
+        x: this.cx + Math.cos(b) * rr, y: this.cy + Math.sin(b) * rr,
+        vx: rnd(-210, 210), vy: rnd(-210, 210), r: 11, hue: 0, hit: 0
+      });
+    }
+
+    // dotted walls, fixed per run
+    this.dots = [];
+    for (let i = 0; i < this.sides; i++) {
+      const a0 = this.rot + i * TAU / this.sides, a1 = this.rot + (i + 1) * TAU / this.sides;
+      const x0 = this.cx + Math.cos(a0) * this.R, y0 = this.cy + Math.sin(a0) * this.R;
+      const x1 = this.cx + Math.cos(a1) * this.R, y1 = this.cy + Math.sin(a1) * this.R;
+      const len = Math.hypot(x1 - x0, y1 - y0);
+      const step = 11;
+      const cnt = Math.max(2, Math.round(len / step));
+      for (let k = 0; k < cnt; k++) {
+        const u = k / cnt;
+        this.dots.push({
+          x: lerp(x0, x1, u), y: lerp(y0, y1, u),
+          hue: (150 + i * 26 + k * 3) % 360, s: rnd(1.6, 3.2)
+        });
+      }
+    }
+
+    // the ghost replays the ball's own path, a little behind
+    this.path = [];
+    this.ghostLag = 0.85;
+    this.ghostPos = { x: this.ball.x, y: this.ball.y };
+    this.lastGhost = { x: this.ball.x, y: this.ball.y };
+    this.hits = 0;
+    this.noteI = 0;
+
+    this.layer = document.createElement('canvas');
+    this.layer.width = W; this.layer.height = H;
+    this.lctx = this.layer.getContext('2d');
+  },
+
+  walls(b) {
+    for (let i = 0; i < this.sides; i++) {
+      const a = this.rot + i * TAU / this.sides;
+      const ox = Math.cos(a), oy = Math.sin(a);
+      const dist = (b.x - this.cx) * ox + (b.y - this.cy) * oy;
+      if (dist + b.r > this.inr) {
+        const pen = dist + b.r - this.inr;
+        b.x -= ox * pen; b.y -= oy * pen;
+        const vn = b.vx * ox + b.vy * oy;
+        if (vn > 0) {
+          b.vx -= 2 * vn * ox; b.vy -= 2 * vn * oy;
+          if (vn > 180) {
+            spark(b.x + ox * b.r, b.y + oy * b.r, b.hue, 4, 170);
+            Snd.note(this.noteI++ % 10, 0.06, 'sine', 0.12);
+          }
+        }
+      }
+    }
+  },
+
+  step(dt) {
+    this.t += dt;
+    const b = this.ball;
+    b.x += b.vx * dt; b.y += b.vy * dt;
+    this.walls(b);
+    const sp = Math.hypot(b.vx, b.vy);
+    if (sp > 0.01 && sp < 360) { b.vx *= 380 / sp; b.vy *= 380 / sp; }
+    if (sp > 760) { b.vx *= 760 / sp; b.vy *= 760 / sp; }
+
+    // hazards
+    for (const h of this.haz) {
+      h.x += h.vx * dt; h.y += h.vy * dt;
+      this.walls(h);
+      if (h.hit > 0) h.hit -= dt * 2.5;
+      const d = Math.hypot(h.x - b.x, h.y - b.y);
+      if (d < h.r + b.r) {
+        // starburst: knock the main ball away, spark, shake
+        const nx = (b.x - h.x) / (d || 1), ny = (b.y - h.y) / (d || 1);
+        const vn = b.vx * nx + b.vy * ny;
+        if (vn < 0) { b.vx -= 2 * vn * nx; b.vy -= 2 * vn * ny; }
+        b.vx += nx * 190; b.vy += ny * 190;
+        h.vx -= nx * 150; h.vy -= ny * 150;
+        h.hit = 1;
+        this.hits++;
+        spark(b.x, b.y, 0, 22, 420);
+        pulse(b.x, b.y, 0, 10, 90, 0.35);
+        S.shake = Math.max(S.shake, 9);
+        Snd.note(this.noteI++ % 10, 0.1, 'triangle', 0.2, 1.2);
+      }
+    }
+
+    // record the path, and let the ghost walk it a beat behind
+    this.path.push({ x: b.x, y: b.y, t: this.t });
+    while (this.path.length && this.path[0].t < this.t - 6) this.path.shift();
+    const want = this.t - this.ghostLag;
+    let gi = 0;
+    for (let i = this.path.length - 1; i >= 0; i--) {
+      if (this.path[i].t <= want) { gi = i; break; }
+    }
+    const gp = this.path[gi];
+    if (gp) {
+      this.ghostPos = { x: gp.x, y: gp.y };
+      const dx = this.ghostPos.x - this.lastGhost.x, dy = this.ghostPos.y - this.lastGhost.y;
+      if (Math.hypot(dx, dy) > 1.2 && Math.hypot(dx, dy) < 60) {
+        const l = this.lctx;
+        l.save();
+        l.lineCap = 'round';
+        l.lineWidth = 2.1;
+        l.strokeStyle = 'rgba(190,225,255,.5)';
+        l.shadowColor = 'rgba(150,210,255,.55)';
+        l.shadowBlur = 5;
+        l.beginPath();
+        l.moveTo(this.lastGhost.x, this.lastGhost.y);
+        l.lineTo(this.ghostPos.x, this.ghostPos.y);
+        l.stroke();
+        l.restore();
+      }
+      this.lastGhost = { x: this.ghostPos.x, y: this.ghostPos.y };
+    }
+
+    if (this.t > this.dur) endMatch('GHOST', 196);
+  },
+
+  draw() {
+    clearBg();
+    // dotted polygon walls
+    ctx.save();
+    for (const d of this.dots) {
+      ctx.fillStyle = hsl(d.hue, 90, 64, 0.9);
+      ctx.shadowColor = hsl(d.hue, 100, 60, 0.8);
+      ctx.shadowBlur = 6;
+      ctx.beginPath(); ctx.arc(d.x, d.y, d.s, 0, TAU); ctx.fill();
+    }
+    ctx.restore();
+
+    // the web the ghost has left
+    ctx.save();
+    ctx.globalAlpha = 0.95;
+    ctx.drawImage(this.layer, 0, 0);
+    ctx.restore();
+
+    // hazards
+    for (const h of this.haz) {
+      ctx.save();
+      ctx.shadowColor = 'rgba(255,60,90,.9)'; ctx.shadowBlur = 18;
+      ctx.fillStyle = h.hit > 0 ? '#fff' : '#ff3b5c';
+      ctx.beginPath(); ctx.arc(h.x, h.y, h.r, 0, TAU); ctx.fill();
+      ctx.restore();
+    }
+
+    // ghost
+    ctx.save();
+    ctx.globalAlpha = 0.5;
+    ctx.strokeStyle = 'rgba(180,225,255,.9)';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(this.ghostPos.x, this.ghostPos.y, this.ball.r * 0.92, 0, TAU); ctx.stroke();
+    ctx.restore();
+
+    // the live ball
+    ctx.save();
+    ctx.shadowColor = 'rgba(120,220,255,.95)'; ctx.shadowBlur = 26;
+    ctx.fillStyle = '#eafcff';
+    ctx.beginPath(); ctx.arc(this.ball.x, this.ball.y, this.ball.r, 0, TAU); ctx.fill();
+    ctx.restore();
+
+    setStat(S.over ? '' : this.hits + (this.hits === 1 ? ' hit' : ' hits'));
+  }
+};
+
+/* ============================================================
+   MODE 8 — RHYTHMIC  (every bounce plays the next note; the
+   ball grows and the trail builds up)
+   ============================================================ */
+const RhythmicMode = {
+  noOverlay: true,
+  key: 'rhythmic',
+  title: 'Rhythmic Mode',
+  hue: 320,
+  defaults: { dur: 22 },
+  subtitle() { return 'bounce plays the song'; },
+
+  init(cfg) {
+    this.c = Object.assign({}, this.defaults, cfg || {});
+    this.cx = W / 2; this.cy = H / 2 + 20; this.R = 300;
+    const a = rnd(0, TAU);
+    this.ball = {
+      x: this.cx + Math.cos(a) * 70, y: this.cy + Math.sin(a) * 70,
+      vx: Math.cos(a + 1.4) * 540, vy: Math.sin(a + 1.4) * 540,
+      r: 16, hue: 320
+    };
+    this.t = 0;
+    this.dur = Math.max(6, this.c.dur || 22);
+    this.bounces = 0;
+    this.noteI = 0;
+    this.hueBase = 320;
+    this.lastPt = { x: this.ball.x, y: this.ball.y };
+
+    this.layer = document.createElement('canvas');
+    this.layer.width = W; this.layer.height = H;
+    this.lctx = this.layer.getContext('2d');
+    this.lctx.beginPath();
+    this.lctx.arc(this.cx, this.cy, this.R, 0, TAU);
+    this.lctx.clip();
+  },
+
+  step(dt) {
+    this.t += dt;
+    const b = this.ball;
+    const mus = AUDIO.ready && AUDIO.playing;
+    const bass = mus ? AUDIO.bass : 0;
+
+    b.x += b.vx * dt; b.y += b.vy * dt;
+
+    // the trail builds up behind the ball
+    const l = this.lctx;
+    l.save();
+    l.lineCap = 'round';
+    l.lineWidth = Math.max(1.8, b.r * 0.34);
+    l.strokeStyle = hsl(b.hue, 92, 68, 0.55);
+    l.shadowColor = hsl(b.hue, 100, 62, 0.7);
+    l.shadowBlur = 8;
+    l.beginPath();
+    l.moveTo(this.lastPt.x, this.lastPt.y);
+    l.lineTo(b.x, b.y);
+    l.stroke();
+    l.restore();
+    this.lastPt = { x: b.x, y: b.y };
+
+    const dx = b.x - this.cx, dy = b.y - this.cy;
+    const d = Math.hypot(dx, dy) || 1;
+    const R = this.R * (1 + bass * 0.05);
+    if (d + b.r > R) {
+      const nx = dx / d, ny = dy / d;
+      b.x = this.cx + nx * (R - b.r);
+      b.y = this.cy + ny * (R - b.r);
+      const vn = b.vx * nx + b.vy * ny;
+      if (vn > 0) { b.vx -= 2 * vn * nx; b.vy -= 2 * vn * ny; }
+
+      // every bounce: the next note of the song, and the ball grows
+      this.bounces++;
+      b.hue = (300 + this.bounces * 7) % 360;
+      Snd.note(this.noteI++ % 12, 0.16, 'sine', 0.3, 1.7);
+      const s = Math.hypot(b.vx, b.vy) || 1;
+      const want = Math.min(820, 540 + this.bounces * 11);
+      b.vx *= want / s; b.vy *= want / s;
+      b.r = Math.min(58, b.r + 0.9);
+      spark(b.x, b.y, b.hue, 5, 180);
+      pulse(b.x, b.y, b.hue, b.r, b.r * 2.2, 0.3);
+    }
+
+    if (this.t > this.dur) endMatch('RHYTHM', this.hueBase);
+  },
+
+  draw() {
+    clearBg();
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,255,255,.08)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(this.cx, this.cy, this.R, 0, TAU); ctx.stroke();
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalAlpha = 0.95;
+    ctx.drawImage(this.layer, 0, 0);
+    ctx.restore();
+
+    const b = this.ball;
+    ctx.save();
+    ctx.shadowColor = hsl(b.hue, 100, 62, 0.95);
+    ctx.shadowBlur = 30;
+    const g = ctx.createRadialGradient(b.x - b.r * 0.3, b.y - b.r * 0.35, b.r * 0.1, b.x, b.y, b.r);
+    g.addColorStop(0, hsl(b.hue, 100, 86));
+    g.addColorStop(0.6, hsl(b.hue, 96, 60));
+    g.addColorStop(1, hsl(b.hue, 90, 42));
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
+    ctx.restore();
+
+    setStat(S.over ? '' : this.bounces + (this.bounces === 1 ? ' bounce' : ' bounces'));
+  }
+};
+/* ============================================================
    Mode registry + UI
    ============================================================ */
 const MODES = {
@@ -2203,7 +2569,9 @@ const MODES = {
   escape: EscapeMode,
   drawer: DrawerMode,
   breaker: BreakerMode,
-  accumulate: AccumulateMode
+  accumulate: AccumulateMode,
+  ghost: GhostMode,
+  rhythmic: RhythmicMode
 };
 
 const META = [
@@ -2212,7 +2580,9 @@ const META = [
   { key: 'escape', name: 'Escape Mode', sub: 'nested spinning rings, one gap each' },
   { key: 'drawer', name: 'Drawer Mode', sub: 'permanent strokes, mirrored into patterns' },
   { key: 'breaker', name: 'Breaker Mode', sub: 'smash a spiral of glass' },
-  { key: 'accumulate', name: 'Accumulate Mode', sub: 'one ball becomes a crowd' }
+  { key: 'accumulate', name: 'Accumulate Mode', sub: 'one ball becomes a crowd' },
+  { key: 'ghost', name: 'Ghost Escape', sub: 'a ghost ball webs the arena' },
+  { key: 'rhythmic', name: 'Rhythmic Mode', sub: 'every bounce plays the next note' }
 ];
 
 const SOON = ['Crush Split', 'Land Grab', 'Stair Push', 'Picture Reveal 3D', 'Rhythmic Mode',
@@ -2230,7 +2600,8 @@ function saveStore() {
 if (STORE.opts) Object.assign(S.opts, STORE.opts);
 const MODE_BG = {
   weapon: 'ember', flag: 'dusk', escape: 'void',
-  drawer: 'charcoal', breaker: 'grid', accumulate: 'teal'
+  drawer: 'charcoal', breaker: 'grid', accumulate: 'teal',
+  ghost: 'void', rhythmic: 'warmglow'
 };
 function cfgFor(key) {
   const d = Object.assign({}, MODES[key].defaults, STORE[key] || {});
@@ -2306,6 +2677,39 @@ function paintMini(kind, c) {
       const a = rnd(0, TAU), r = Math.sqrt(Math.random()) * 44;
       dot(cx + Math.cos(a) * r, cy + Math.sin(a) * r, rnd(2.4, 4.4), (22 + i * 7) % 360);
     }
+  } else if (kind === 'ghost') {
+    for (let i = 0; i < 8; i++) {
+      const a0 = i * TAU / 8, a1 = (i + 1) * TAU / 8;
+      const x0 = cx + Math.cos(a0) * 48, y0 = cy + Math.sin(a0) * 48;
+      const x1 = cx + Math.cos(a1) * 48, y1 = cy + Math.sin(a1) * 48;
+      for (let k = 0; k < 8; k++) {
+        const u = k / 8;
+        g.fillStyle = hsl(150 + i * 20 + k * 4, 90, 64, 0.9);
+        g.beginPath(); g.arc(lerp(x0, x1, u), lerp(y0, y1, u), 1.7, 0, TAU); g.fill();
+      }
+    }
+    g.strokeStyle = 'rgba(180,225,255,.45)'; g.lineWidth = 1;
+    for (let i = 0; i < 5; i++) {
+      const a = i * 1.4;
+      g.beginPath();
+      g.moveTo(cx + Math.cos(a) * 40, cy + Math.sin(a) * 40);
+      g.lineTo(cx + Math.cos(a + 2.1) * 40, cy + Math.sin(a + 2.1) * 40);
+      g.stroke();
+    }
+    dot(cx - 12, cy + 8, 8, 196);
+    g.strokeStyle = 'rgba(180,225,255,.9)'; g.lineWidth = 2;
+    g.beginPath(); g.arc(cx + 14, cy - 10, 7, 0, TAU); g.stroke();
+  } else if (kind === 'rhythmic') {
+    ring(48, 320, 1.6, 0.35);
+    g.strokeStyle = 'rgba(255,190,235,.7)'; g.lineWidth = 1.4;
+    g.beginPath();
+    for (let i = 0; i <= 60; i++) {
+      const a = i * 0.36, r = 6 + i * 0.72;
+      const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
+      if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+    }
+    g.stroke();
+    dot(cx + 22, cy - 16, 11, 330);
   } else {
     ring(46, 196, 2, 0.25);
     dot(cx, cy, 8, 196);
@@ -2427,6 +2831,18 @@ function buildPanel() {
     html += rowRange('Balls', 'balls', 1, 3, 1, c.balls);
   } else if (key === 'accumulate') {
     html += rowRange('Crowd size', 'cap', 200, 1500, 50, c.cap);
+  } else if (key === 'ghost') {
+    html += rowRange('Run length', 'dur', 8, 30, 1, c.dur, 's');
+    html += rowRange('Hazard balls', 'hazards', 0, 6, 1, c.hazards);
+    html += rowRange('Wall sides', 'sides', 6, 10, 1, c.sides);
+  } else if (key === 'rhythmic') {
+    html += rowRange('Run length', 'dur', 10, 45, 1, c.dur, 's');
+    html += `<div class="row"><label>Music<b id="auName">${AUDIO.ready ? AUDIO.name : 'none'}</b></label>
+      <div class="chips"><div class="chip" id="btnAudio">Load music…</div>
+      <div class="chip" id="btnAudioStop">Stop</div></div>
+      <input type="file" id="auFile" accept="audio/*" style="display:none">
+      <div style="font-size:10.5px;color:var(--dim);margin-top:7px;line-height:1.45">
+        Every bounce plays the next note; the ball grows and the trail builds.</div></div>`;
   }
 
   if (key === 'weapon' || key === 'flag') {
@@ -2612,7 +3028,8 @@ function restart() {
 
 const AGAIN_LABEL = {
   weapon: 'Fight again', flag: 'Fight again', drawer: 'Draw again',
-  escape: 'Run again', breaker: 'Break again', accumulate: 'Again'
+  escape: 'Run again', breaker: 'Break again', accumulate: 'Again',
+  ghost: 'Run again', rhythmic: 'Play again'
 };
 function showAgain(v) {
   again.textContent = AGAIN_LABEL[S.modeKey] || 'Again';
