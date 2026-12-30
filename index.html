@@ -1949,7 +1949,7 @@ const FlagMode = {
   // numbers taken from the reference's own Flag Battle help page:
   // 60 strings per ball at start, cruise 80 px/s, speed-up 4% per second,
   // top speed 3x cruise, a wall bounce pins one more string
-  defaults: { n: 3, strings: 60, cruise: 80, speedup: 4, top: 3 },
+  defaults: { n: 3, strings: 110, cruise: 44, speedup: 1.2, top: 3 },
   subtitle() {
     const left = this.balls ? this.balls.filter(b => b.alive).length : 0;
     return 'last ball with a string wins · ' + left + ' left';
@@ -2035,12 +2035,10 @@ const FlagMode = {
       spark((a.x + b.x) / 2, (a.y + b.y) / 2, 48, 2, 140);
     });
 
-    // cutting: touching a rival's string cuts it. One string per ball per frame,
-    // so a ball can never be stripped in a single moment.
+    // cutting: every string a rival actually crosses is cut, the same frame if it
+    // crosses several - the reference's rule, no rate limit of ours
     for (const b of bs) {
-      let cutThisFrame = false;
       for (const s of b.strings) {
-        if (cutThisFrame) break;
         if (!s.alive) continue;
         const px = this.cx + Math.cos(s.pin) * this.R;
         const py = this.cy + Math.sin(s.pin) * this.R;
@@ -2052,7 +2050,6 @@ const FlagMode = {
           if (segCircle(sx, sy, px, py, a.x, a.y, a.r * 0.62)
               || segSeg([ax0, ay0], [a.x, a.y], [sx, sy], [px, py])) {
             s.alive = false;
-            cutThisFrame = true;
             spark(lerp(sx, px, 0.5), lerp(sy, py, 0.5), b.hue, 5, 180);
             Snd.note(this.noteI = ((this.noteI | 0) + 1) % 10, 0.07, 'triangle', 0.2, 1.3);
             this.quiet = 0;
