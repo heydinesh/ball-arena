@@ -2122,6 +2122,8 @@ const EscapeMode = {
     this.ball = { x: this.cx, y: this.cy, vx: 300, vy: 210, r: 13, hue: 190 };
     this.cur = 0;
     this.stuck = 0;
+    this.unwinding = 0;          // a second run must not start already unwinding
+    this.fall = 0;
     this.t = 0;
     this.hue = 142;
     this.noteI = 0;
@@ -2172,7 +2174,7 @@ const EscapeMode = {
         while (diff > Math.PI) diff -= TAU;
         while (diff < -Math.PI) diff += TAU;
         const openHalf = ring.gapW / 2 - 0.06;
-        const assist = Math.min(1.7, Math.max(0, this.stuck - 5) * 0.4);
+        const assist = Math.min(1.7, Math.max(0, this.stuck - 9) * 0.4);
         if (Math.abs(diff) < openHalf + assist) {
           this.cur++;
           this.stuck = 0;
