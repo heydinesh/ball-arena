@@ -265,7 +265,7 @@ const S = {
   winnerHue: 196,
   winT: 0,
   recording: false,
-  opts: { sound: true, dmgNums: false }
+  opts: { sound: true, dmgNums: false, photoBalls: false }
 };
 
 /* run-scoped timer: never fires into a restarted run */
@@ -495,6 +495,19 @@ function drawBall(b, opt) {
   ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
   ctx.shadowBlur = 0;
 
+  // photo skin: the picture fills the ball
+  if (S.opts.photoBalls && PHOTO.ready && PHOTO.img) {
+    ctx.save();
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r * 0.99, 0, TAU); ctx.clip();
+    const ar = PHOTO.img.width / PHOTO.img.height;
+    let iw = b.r * 2, ih = iw / ar;
+    if (ih < b.r * 2) { ih = b.r * 2; iw = ih * ar; }
+    ctx.drawImage(PHOTO.img, b.x - iw / 2, b.y - ih / 2, iw, ih);
+    ctx.fillStyle = hsl(b.hue, 100, 55, 0.06);
+    ctx.fillRect(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2);
+    ctx.restore();
+  }
+
   if (flash > 0) {
     ctx.globalAlpha = flash * 0.75;
     ctx.fillStyle = '#fff';
@@ -715,6 +728,7 @@ function frame(now) {
     }
   }
   if (S.over) S.winT += dt;
+  audioTick(now);
   if (!S.paused) stepFx(dt);
 
   if (S.shake > 0) S.shake = Math.max(0, S.shake - dt * 55);
@@ -740,6 +754,214 @@ function frame(now) {
     ctx.restore();
   }
   requestAnimationFrame(frame);
+}
+/* ============================================================
+   PHOTO — load a picture from the laptop, analyse it in the
+   browser, and drive patterns / ball skins from its content.
+   Nothing leaves the page: FileReader + canvas only.
+   ============================================================ */
+const PHOTO = {
+  img: null, ready: false, name: '',
+  gw: 0, gh: 0, gray: null, col: null,
+  chain: [], segs: [], n: 0
+};
+
+function photoLoad(file, done) {
+  const fr = new FileReader();
+  fr.onload = () => {
+    const im = new Image();
+    im.onload = () => {
+      PHOTO.img = im;
+      PHOTO.name = file.name || 'photo';
+      try { photoAnalyse(); PHOTO.ready = true; } catch (e) { PHOTO.ready = false; }
+      if (done) done();
+    };
+    im.onerror = () => { if (done) done(); };
+    im.src = fr.result;
+  };
+  fr.onerror = () => { if (done) done(); };
+  fr.readAsDataURL(file);
+}
+
+function photoAnalyse() {
+  const im = PHOTO.img;
+  const GW = 112;
+  const GH = Math.max(8, Math.round(GW * im.height / im.width));
+  const c = document.createElement('canvas');
+  c.width = GW; c.height = GH;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(im, 0, 0, GW, GH);
+  const data = g.getImageData(0, 0, GW, GH).data;
+  const gray = new Float32Array(GW * GH);
+  const col = new Uint8Array(GW * GH * 3);
+  for (let i = 0; i < GW * GH; i++) {
+    const r = data[i * 4], gg = data[i * 4 + 1], b = data[i * 4 + 2];
+    gray[i] = (0.299 * r + 0.587 * gg + 0.114 * b) / 255;
+    col[i * 3] = r; col[i * 3 + 1] = gg; col[i * 3 + 2] = b;
+  }
+  PHOTO.gray = gray; PHOTO.gw = GW; PHOTO.gh = GH; PHOTO.col = col;
+
+  // Sobel edges
+  const pts = [];
+  for (let y = 1; y < GH - 1; y++) {
+    for (let x = 1; x < GW - 1; x++) {
+      const i = y * GW + x;
+      const gx = -gray[i - GW - 1] - 2 * gray[i - 1] - gray[i + GW - 1]
+        + gray[i - GW + 1] + 2 * gray[i + 1] + gray[i + GW + 1];
+      const gy = -gray[i - GW - 1] - 2 * gray[i - GW] - gray[i - GW + 1]
+        + gray[i + GW - 1] + 2 * gray[i + GW] + gray[i + GW + 1];
+      const m = Math.hypot(gx, gy);
+      if (m > 0.30) pts.push({ x: x / (GW - 1), y: y / (GH - 1), m });
+    }
+  }
+  // keep the strongest edges, then chain neighbours into stroke runs
+  pts.sort((a, b) => b.m - a.m);
+  const keep = pts.slice(0, 1200);
+  const used = new Array(keep.length).fill(false);
+  const segs = [];
+  const LINK = 0.055;
+  for (let i = 0; i < keep.length; i++) {
+    if (used[i]) continue;
+    used[i] = true;
+    let cur = i;
+    while (true) {
+      let best = -1, bd = LINK * LINK;
+      for (let j = 0; j < keep.length; j++) {
+        if (used[j]) continue;
+        const dx = keep[j].x - keep[cur].x, dy = keep[j].y - keep[cur].y;
+        const d = dx * dx + dy * dy;
+        if (d < bd) { bd = d; best = j; }
+      }
+      if (best < 0) break;
+      used[best] = true;
+      const a = keep[cur], b2 = keep[best];
+      segs.push({
+        ax: a.x, ay: a.y, bx: b2.x, by: b2.y,
+        cx: (a.x + b2.x) / 2, cy: (a.y + b2.y) / 2
+      });
+      cur = best;
+    }
+  }
+  PHOTO.segs = segs;
+  PHOTO.n = segs.length;
+  PHOTO.chain = keep;
+}
+
+/* colour of the photo at a normalised point, brightened for neon look */
+function photoColourAt(nx, ny, boost) {
+  if (!PHOTO.ready) return '#fff';
+  const x = Math.round(clamp(nx, 0, 1) * (PHOTO.gw - 1));
+  const y = Math.round(clamp(ny, 0, 1) * (PHOTO.gh - 1));
+  const i = (y * PHOTO.gw + x) * 3;
+  const b = boost == null ? 1.15 : boost;
+  const r = Math.min(255, Math.round(PHOTO.col[i] * b + 24));
+  const g = Math.min(255, Math.round(PHOTO.col[i + 1] * b + 24));
+  const bl = Math.min(255, Math.round(PHOTO.col[i + 2] * b + 24));
+  return `rgb(${r},${g},${bl})`;
+}
+
+/* average colour, used for ball tints */
+function photoAverageColour() {
+  if (!PHOTO.ready) return null;
+  let r = 0, g = 0, b = 0, n = 0;
+  for (let i = 0; i < PHOTO.gw * PHOTO.gh; i++) {
+    r += PHOTO.col[i * 3]; g += PHOTO.col[i * 3 + 1]; b += PHOTO.col[i * 3 + 2]; n++;
+  }
+  if (!n) return null;
+  return { r: r / n, g: g / n, b: b / n };
+}
+/* ============================================================
+   AUDIO — upload a track, read its live spectrum with the
+   Web Audio API, and let a mode react to it.
+   ============================================================ */
+const AUDIO = {
+  el: null, ctx: null, src: null, an: null, data: null,
+  name: '', ready: false, playing: false,
+  bass: 0, mid: 0, high: 0, level: 0, beat: 0, lastBeat: 0, bars: []
+};
+
+function audioLoad(file, done) {
+  try {
+    if (!AUDIO.el) {
+      AUDIO.el = new Audio();
+      AUDIO.el.loop = true;
+    }
+    if (AUDIO.url) URL.revokeObjectURL(AUDIO.url);
+    AUDIO.url = URL.createObjectURL(file);
+    AUDIO.el.src = AUDIO.url;
+    AUDIO.name = file.name || 'track';
+    if (!AUDIO.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      AUDIO.ctx = new AC();
+      AUDIO.an = AUDIO.ctx.createAnalyser();
+      AUDIO.an.fftSize = 512;
+      AUDIO.an.smoothingTimeConstant = 0.72;
+      AUDIO.data = new Uint8Array(AUDIO.an.frequencyBinCount);
+      AUDIO.bars = new Array(48).fill(0);
+    }
+    if (!AUDIO.src) {
+      AUDIO.src = AUDIO.ctx.createMediaElementSource(AUDIO.el);
+      AUDIO.src.connect(AUDIO.an);
+      AUDIO.an.connect(AUDIO.ctx.destination);
+    }
+    AUDIO.ready = true;
+    audioPlay();
+    if (done) done();
+  } catch (e) {
+    AUDIO.ready = false;
+    if (done) done();
+  }
+}
+
+function audioPlay() {
+  if (!AUDIO.el) return;
+  if (AUDIO.ctx && AUDIO.ctx.state === 'suspended') AUDIO.ctx.resume();
+  const p = AUDIO.el.play();
+  if (p && p.catch) p.catch(() => {});
+  AUDIO.playing = true;
+}
+
+function audioStop() {
+  if (!AUDIO.el) return;
+  AUDIO.el.pause();
+  AUDIO.playing = false;
+  AUDIO.bass = AUDIO.mid = AUDIO.high = AUDIO.level = 0;
+  AUDIO.bars = AUDIO.bars.map(() => 0);
+}
+
+function audioClear() {
+  audioStop();
+  if (AUDIO.el) AUDIO.el.removeAttribute('src');
+  AUDIO.ready = false;
+  AUDIO.name = '';
+}
+
+/* call once per frame: turns the spectrum into bass / mid / high / beat */
+function audioTick(nowMs) {
+  if (!AUDIO.ready || !AUDIO.an || !AUDIO.playing) return;
+  AUDIO.an.getByteFrequencyData(AUDIO.data);
+  const d = AUDIO.data;
+  const avg = (a, b) => {
+    let s = 0, n = 0;
+    for (let i = a; i < b && i < d.length; i++) { s += d[i]; n++; }
+    return n ? s / n / 255 : 0;
+  };
+  AUDIO.bass = avg(1, 9);
+  AUDIO.mid = avg(9, 42);
+  AUDIO.high = avg(42, 130);
+  AUDIO.level = avg(1, 160);
+  // 48 visualiser bars, log-ish spacing
+  for (let i = 0; i < 48; i++) {
+    const idx = Math.floor(Math.pow(i / 48, 1.6) * (d.length - 1));
+    const v = d[idx] / 255;
+    AUDIO.bars[i] = AUDIO.bars[i] * 0.7 + v * 0.3;
+  }
+  if (AUDIO.bass > 0.52 && nowMs - AUDIO.lastBeat > 190) {
+    AUDIO.lastBeat = nowMs;
+    AUDIO.beat = 1;
+  } else {
+    AUDIO.beat = Math.max(0, AUDIO.beat - 0.06);
+  }
 }
 /* ============================================================
    Shared match ending
@@ -1241,12 +1463,31 @@ const EscapeMode = {
     this.t = 0;
     this.hue = 142;
     this.noteI = 0;
+    this.breathe = 1;
+    this.gapNow = 0.95;
   },
 
   step(dt) {
     this.t += dt;
     const b = this.ball;
-    for (const r of this.rings) { r.rot += r.spin * dt; }
+    const mus = AUDIO.ready && AUDIO.playing;
+    const bass = mus ? AUDIO.bass : 0;
+    const mid = mus ? AUDIO.mid : 0;
+    const high = mus ? AUDIO.high : 0;
+
+    // the music sets the room the ball has to find: gaps widen on mids,
+    // the rings breathe on bass and spin faster on treble
+    const targetGap = mus ? 0.55 + 1.25 * mid : 0.95;
+    this.gapNow += (targetGap - this.gapNow) * Math.min(1, dt * 9);
+    this.breathe = 1 + (mus ? bass * 0.17 : 0);
+
+    for (const r of this.rings) {
+      r.rot += r.spin * dt * (1 + high * 1.7);
+      r.gapW = this.gapNow;
+      if (mus && AUDIO.beat > 0.85) {
+        r.gap += (Math.random() - 0.5) * 0.5 * dt * 6;
+      }
+    }
     b.x += b.vx * dt; b.y += b.vy * dt;
 
     const dx = b.x - this.cx, dy = b.y - this.cy;
@@ -1255,7 +1496,8 @@ const EscapeMode = {
 
     if (this.cur < this.rings.length) {
       const ring = this.rings[this.cur];
-      if (d + b.r > ring.r) {
+      const rr = ring.r * this.breathe;
+      if (d + b.r > rr) {
         const ang = Math.atan2(dy, dx);
         let diff = ang - (ring.gap + ring.rot);
         while (diff > Math.PI) diff -= TAU;
@@ -1264,7 +1506,7 @@ const EscapeMode = {
         if (Math.abs(diff) < openHalf) {
           this.cur++;
           ring.escaped = true;
-          pulse(this.cx + Math.cos(ang) * ring.r, this.cy + Math.sin(ang) * ring.r,
+          pulse(this.cx + Math.cos(ang) * rr, this.cy + Math.sin(ang) * rr,
             ring.hue, 6, 74, 0.4);
           Snd.note(this.noteI++ % 10, 0.12, 'triangle', 0.26, 1.5);
           S.shake = Math.max(S.shake, 4);
@@ -1274,8 +1516,8 @@ const EscapeMode = {
           }
         } else {
           // pin to the wall, kill the outward speed, then slide toward the opening
-          b.x = this.cx + nx * (ring.r - b.r);
-          b.y = this.cy + ny * (ring.r - b.r);
+          b.x = this.cx + nx * (rr - b.r);
+          b.y = this.cy + ny * (rr - b.r);
           const vn = b.vx * nx + b.vy * ny;
           if (vn > 0) { b.vx -= 2 * vn * nx; b.vy -= 2 * vn * ny; }
           const sgn = diff > 0 ? -1 : 1;      // -1 = clockwise, +1 = counter-clockwise
@@ -1313,11 +1555,12 @@ const EscapeMode = {
       ctx.lineCap = 'round';
       ctx.strokeStyle = hsl(r.hue, 85, 55, r.escaped ? 0.22 : 0.16);
       ctx.lineWidth = 12;
-      ctx.beginPath(); ctx.arc(this.cx, this.cy, r.r, a0, a1); ctx.stroke();
+      const rr = r.r * this.breathe;
+      ctx.beginPath(); ctx.arc(this.cx, this.cy, rr, a0, a1); ctx.stroke();
       ctx.strokeStyle = hsl(r.hue, 95, 66, r.escaped ? 0.35 : 1);
       ctx.lineWidth = 2.4;
       ctx.shadowColor = hsl(r.hue, 100, 60); ctx.shadowBlur = r.escaped ? 0 : 14;
-      ctx.beginPath(); ctx.arc(this.cx, this.cy, r.r, a0, a1); ctx.stroke();
+      ctx.beginPath(); ctx.arc(this.cx, this.cy, rr, a0, a1); ctx.stroke();
       ctx.restore();
     }
 
@@ -1328,11 +1571,32 @@ const EscapeMode = {
     ctx.beginPath(); ctx.arc(this.ball.x, this.ball.y, this.ball.r, 0, TAU); ctx.fill();
     ctx.restore();
 
+    // live spectrum around the outside when a track is playing
+    if (AUDIO.ready && AUDIO.playing && AUDIO.bars.length) {
+      ctx.save();
+      ctx.translate(this.cx, this.cy);
+      for (let i = 0; i < AUDIO.bars.length; i++) {
+        const a = (i / AUDIO.bars.length) * TAU - Math.PI / 2;
+        const v = AUDIO.bars[i];
+        const r0 = 352;
+        const r1 = r0 + 6 + v * 58;
+        ctx.strokeStyle = hsl(150 + i * 3, 90, 60, 0.35 + v * 0.55);
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
+        ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     ctx.save();
     ctx.font = '800 12px "Segoe UI",system-ui,sans-serif';
     ctx.textAlign = 'center';
     ctx.fillStyle = 'rgba(255,255,255,.32)';
-    ctx.fillText('ESCAPE  ·  ' + Math.min(this.cur, this.rings.length) + ' / ' + this.rings.length + ' RINGS', W / 2, 56);
+    ctx.fillText('ESCAPE  ·  ' + Math.min(this.cur, this.rings.length) + ' / ' + this.rings.length + ' RINGS'
+      + (AUDIO.ready && AUDIO.playing ? '  ·  ' + AUDIO.name.toUpperCase().slice(0, 22) : ''), W / 2, 56);
     ctx.restore();
   }
 };
@@ -1340,52 +1604,107 @@ const EscapeMode = {
 /* ============================================================
    MODE 4 — DRAWER  (permanent strokes, mirrored)
    ============================================================ */
+const DRAW_FAMS = ['rose', 'lissajous', 'spiro', 'waves', 'spiral', 'scribble', 'polygon', 'photo'];
+
 const DrawerMode = {
   key: 'drawer',
   title: 'Drawer Mode',
   hue: 272,
-  defaults: { sym: 6, dur: 26 },
-  subtitle() { return this.c.sym + '× symmetry'; },
+  defaults: { sym: 6, dur: 26, family: 'random' },
+
+  label() {
+    const n = {
+      rose: 'mandala', lissajous: 'lissajous', spiro: 'spirograph', waves: 'wave rows',
+      spiral: 'spiral', scribble: 'scribble', polygon: 'polygon rings', photo: 'your photo'
+    };
+    return (n[this.fam] || 'pattern') + ' · ' + this.c.sym + '×';
+  },
+  subtitle() { return this.label(); },
 
   init(cfg) {
     this.c = Object.assign({}, this.defaults, cfg || {});
     this.cx = W / 2; this.cy = H / 2 + 10; this.R = 300;
-    const ang = rnd(0, TAU);
-    this.ball = {
-      x: this.cx + Math.cos(ang) * this.R * 0.3,
-      y: this.cy + Math.sin(ang) * this.R * 0.3,
-      vx: Math.cos(ang + 1.2) * 400, vy: Math.sin(ang + 1.2) * 400,
-      r: 12, hue: 272
-    };
+    let pool = DRAW_FAMS.slice();
+    if (!PHOTO.ready) pool = pool.filter(f => f !== 'photo');
+    this.fam = this.c.family === 'random' ? pick(pool) : this.c.family;
+    if (pool.indexOf(this.fam) < 0) this.fam = pick(pool);
+
+    const P = {};
+    if (this.fam === 'rose') { P.k = rint(4, 9); P.inner = rnd(0.35, 0.62); }
+    else if (this.fam === 'lissajous') { P.a = rint(2, 7); P.b = rint(2, 6); P.d = rnd(0, TAU); P.turns = rint(1, 2); }
+    else if (this.fam === 'spiro') { P.r = rnd(0.16, 0.52); P.d = rnd(0.22, 0.8); P.turns = rint(3, 7); }
+    else if (this.fam === 'waves') { P.rows = rint(11, 17); P.amp = rnd(9, 20); P.cyc = rnd(2.0, 3.6); }
+    else if (this.fam === 'spiral') { P.turns = rnd(4, 9); P.wob = rnd(0, 0.22); P.wobF = rint(2, 5); }
+    else if (this.fam === 'scribble') { P.kick = rnd(0.5, 1.1); }
+    else if (this.fam === 'polygon') { P.n = rint(3, 7); P.rings = rint(4, 7); P.spin = rnd(0.5, 1.4); }
+    this.P = P;
+    this.seed = rint(1, 99);
+    this.hueBase = pick([272, 196, 320, 42, 150, 210]);
+
     this.layer = document.createElement('canvas');
     this.layer.width = W; this.layer.height = H;
     this.lctx = this.layer.getContext('2d');
-    this.lastPt = { x: this.ball.x, y: this.ball.y };
-    this.t = 0;
-    this.strokes = 0;
-    this.noteI = 0;
+    this.lctx.beginPath();
+    this.lctx.arc(this.cx, this.cy, this.R, 0, TAU);
+    this.lctx.clip();
+
+    this.t = 0; this.strokes = 0; this.noteI = 0; this.lastIdx = 0;
+    this.pen = this.pointAt(0);
+    this.lastPt = { x: this.pen.x, y: this.pen.y };
+    if (this.fam === 'scribble') {
+      const a = rnd(0, TAU);
+      this.sv = { x: Math.cos(a) * 360, y: Math.sin(a) * 360 };
+      this.pen = { x: this.cx, y: this.cy };
+      this.lastPt = { x: this.pen.x, y: this.pen.y };
+    }
+    this.waveX = 0;
   },
 
-  stamp(x1, y1, x2, y2) {
-    const sym = this.c.sym;
-    const hue = (272 + this.strokes * 0.02) % 360;
+  pointAt(u) {
+    const P = this.P, cx = this.cx, cy = this.cy, R = this.R;
+    const t = u * TAU;
+    if (this.fam === 'rose') {
+      const r = R * (P.inner + (1 - P.inner) * Math.abs(Math.cos(P.k * t)));
+      return { x: cx + Math.cos(t) * r, y: cy + Math.sin(t) * r };
+    }
+    if (this.fam === 'lissajous') {
+      const tt = t * P.turns;
+      return { x: cx + R * 0.86 * Math.sin(P.a * tt + P.d), y: cy + R * 0.86 * Math.sin(P.b * tt) };
+    }
+    if (this.fam === 'spiro') {
+      const tt = t * P.turns, Rr = 1 - P.r;
+      return {
+        x: cx + R * 0.5 * (Rr * Math.cos(tt) + P.d * Math.cos(Rr / P.r * tt)),
+        y: cy + R * 0.5 * (Rr * Math.sin(tt) - P.d * Math.sin(Rr / P.r * tt))
+      };
+    }
+    if (this.fam === 'spiral') {
+      const tt = t * P.turns;
+      const r = R * (0.06 + 0.9 * u) * (1 + P.wob * Math.sin(tt * P.wobF));
+      return { x: cx + Math.cos(tt) * r, y: cy + Math.sin(tt) * r };
+    }
+    return { x: cx - R * 0.9 + u * R * 1.8, y: cy };
+  },
+
+  stamp(x1, y1, x2, y2, col) {
+    const sym = Math.max(1, this.c.sym | 0);
+    const stroke = typeof col === 'number' ? hsl(col, 92, 62, 0.85) : col;
+    const glow = typeof col === 'number' ? hsl(col, 100, 60, 0.8) : col;
     const l = this.lctx;
     l.save();
     l.lineCap = 'round';
     l.lineWidth = 2.2;
-    l.strokeStyle = hsl(hue, 92, 62, 0.85);
-    l.shadowColor = hsl(hue, 100, 60, 0.8);
+    l.strokeStyle = stroke;
+    l.shadowColor = glow;
     l.shadowBlur = 8;
     for (let k = 0; k < sym; k++) {
       const a = k * TAU / sym;
-      l.save();
-      l.translate(this.cx, this.cy);
-      l.rotate(a);
-      l.beginPath();
-      l.moveTo(x1 - this.cx, y1 - this.cy);
-      l.lineTo(x2 - this.cx, y2 - this.cy);
-      l.stroke();
-      l.restore();
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const rx1 = (x1 - this.cx) * ca - (y1 - this.cy) * sa + this.cx;
+      const ry1 = (x1 - this.cx) * sa + (y1 - this.cy) * ca + this.cy;
+      const rx2 = (x2 - this.cx) * ca - (y2 - this.cy) * sa + this.cx;
+      const ry2 = (x2 - this.cx) * sa + (y2 - this.cy) * ca + this.cy;
+      l.beginPath(); l.moveTo(rx1, ry1); l.lineTo(rx2, ry2); l.stroke();
     }
     l.restore();
     this.strokes++;
@@ -1393,43 +1712,132 @@ const DrawerMode = {
 
   step(dt) {
     this.t += dt;
-    const b = this.ball;
-    b.x += b.vx * dt; b.y += b.vy * dt;
-    bounceCircle(b, this.cx, this.cy, this.R, 1, (bb) => {
-      Snd.note(this.noteI++ % 10, 0.07, 'sine', 0.13);
-    });
-    const sp = Math.hypot(b.vx, b.vy);
-    if (sp < 330 && sp > 0.01) { b.vx *= 330 / sp; b.vy *= 330 / sp; }
-    const d = Math.hypot(b.x - this.lastPt.x, b.y - this.lastPt.y);
-    if (d > 3) {
-      this.stamp(this.lastPt.x, this.lastPt.y, b.x, b.y);
-      this.lastPt.x = b.x; this.lastPt.y = b.y;
+    const u = Math.min(1, this.t / this.c.dur);
+    const hue = (this.hueBase + u * 70) % 360;
+
+    if (this.fam === 'scribble') {
+      const P = this.P;
+      const a = rnd(0, TAU) * P.kick;
+      this.sv.x += Math.cos(a) * 260 * dt * 60 * 0.06;
+      this.sv.y += Math.sin(a) * 260 * dt * 60 * 0.06;
+      const sp = Math.hypot(this.sv.x, this.sv.y) || 1;
+      const want = 330;
+      this.sv.x *= want / sp; this.sv.y *= want / sp;
+      let nx = this.pen.x + this.sv.x * dt;
+      let ny = this.pen.y + this.sv.y * dt;
+      const dx = nx - this.cx, dy = ny - this.cy;
+      const d = Math.hypot(dx, dy);
+      if (d > this.R * 0.94) {
+        const ax = dx / (d || 1), ay = dy / (d || 1);
+        nx = this.cx + ax * this.R * 0.94;
+        ny = this.cy + ay * this.R * 0.94;
+        const vn = this.sv.x * ax + this.sv.y * ay;
+        this.sv.x -= 2 * vn * ax; this.sv.y -= 2 * vn * ay;
+      }
+      this.pen = { x: nx, y: ny };
+      this.stamp(this.lastPt.x, this.lastPt.y, nx, ny, hue);
+      this.lastPt = { x: nx, y: ny };
+    } else if (this.fam === 'waves') {
+      const P = this.P;
+      const x0 = this.cx - this.R * 0.9 + Math.max(0, u - 0.02) * this.R * 1.8;
+      const x1 = this.cx - this.R * 0.9 + u * this.R * 1.8;
+      const gap = (this.R * 1.7) / (P.rows - 1);
+      for (let i = 0; i < P.rows; i++) {
+        const baseY = this.cy - this.R * 0.85 + i * gap;
+        const ph = i * 0.62 + this.seed;
+        const y0 = baseY + P.amp * Math.sin((u - 0.02) * TAU * P.cyc + ph);
+        const y1 = baseY + P.amp * Math.sin(u * TAU * P.cyc + ph);
+        this.stamp(x0, y0, x1, y1, (hue + i * 6) % 360);
+      }
+      this.pen = { x: x1, y: this.cy };
+    } else if (this.fam === 'polygon') {
+      // drawn every frame in draw()
+    } else if (this.fam === 'photo') {
+      const segs = PHOTO.segs || [];
+      if (!segs.length) { this.pen = { x: this.cx, y: this.cy }; }
+      else {
+        const ar = PHOTO.img.width / PHOTO.img.height;
+        const S1 = this.R * 1.86;
+        const sx = ar >= 1 ? S1 : S1 * ar;
+        const sy = ar >= 1 ? S1 / ar : S1;
+        const idx = Math.min(segs.length - 1, Math.floor(u * segs.length));
+        for (let i = this.lastIdx; i <= idx; i++) {
+          const g2 = segs[i];
+          this.stamp(
+            this.cx + (g2.ax - 0.5) * sx, this.cy + (g2.ay - 0.5) * sy,
+            this.cx + (g2.bx - 0.5) * sx, this.cy + (g2.by - 0.5) * sy,
+            photoColourAt(g2.cx, g2.cy, 1.5));
+        }
+        this.lastIdx = idx + 1;
+        const g3 = segs[idx];
+        this.pen = { x: this.cx + (g3.bx - 0.5) * sx, y: this.cy + (g3.by - 0.5) * sy };
+      }
+        } else {
+      const p = this.pointAt(u);
+      if (Math.hypot(p.x - this.lastPt.x, p.y - this.lastPt.y) > 0.8) {
+        this.stamp(this.lastPt.x, this.lastPt.y, p.x, p.y, hue);
+        this.lastPt = { x: p.x, y: p.y };
+      }
+      this.pen = p;
     }
-    if (this.t > this.c.dur) endMatch('PATTERN', 272);
+
+    if (this.t > this.c.dur) endMatch('PATTERN', this.hueBase);
+  },
+
+  drawPolygons(u) {
+    const P = this.P, sym = Math.max(1, this.c.sym | 0);
+    const hue = (this.hueBase + u * 70) % 360;
+    for (let k = 0; k < sym; k++) {
+      const off = k * TAU / sym;
+      for (let j = 1; j <= P.rings; j++) {
+        const sides = 3 + ((j * 3 + this.seed) % 5);
+        const rad = this.R * 0.94 * j / P.rings;
+        const rot = off + u * TAU * P.spin * (j % 2 ? 1 : -1) * 0.5;
+        ctx.beginPath();
+        for (let i = 0; i <= sides; i++) {
+          const a = rot + i * TAU / sides;
+          const x = this.cx + Math.cos(a) * rad;
+          const y = this.cy + Math.sin(a) * rad;
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = hsl((hue + j * 8) % 360, 92, 62, 0.85);
+        ctx.lineWidth = 2.2;
+        ctx.shadowColor = hsl(hue, 100, 60, 0.8);
+        ctx.shadowBlur = 8;
+        ctx.stroke();
+      }
+    }
+    ctx.shadowBlur = 0;
   },
 
   draw() {
     clearBg();
-    ctx.save();
-    ctx.globalAlpha = 0.9;
-    ctx.drawImage(this.layer, 0, 0);
-    ctx.restore();
+    if (this.fam === 'polygon') {
+      this.drawPolygons(Math.min(1, this.t / this.c.dur));
+    } else {
+      ctx.save();
+      ctx.globalAlpha = 0.92;
+      ctx.drawImage(this.layer, 0, 0);
+      ctx.restore();
+    }
     ctx.save();
     ctx.strokeStyle = 'rgba(255,255,255,.07)';
     ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.arc(this.cx, this.cy, this.R, 0, TAU); ctx.stroke();
     ctx.restore();
-    ctx.save();
-    ctx.shadowColor = '#d7a6ff'; ctx.shadowBlur = 20;
-    ctx.fillStyle = '#fff';
-    ctx.beginPath(); ctx.arc(this.ball.x, this.ball.y, this.ball.r, 0, TAU); ctx.fill();
-    ctx.restore();
+    if (this.pen) {
+      ctx.save();
+      ctx.shadowColor = hsl(this.hueBase, 100, 65); ctx.shadowBlur = 20;
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(this.pen.x, this.pen.y, 11, 0, TAU); ctx.fill();
+      ctx.restore();
+    }
     const pct = Math.min(100, Math.round(this.t / this.c.dur * 100));
     ctx.save();
     ctx.font = '800 12px "Segoe UI",system-ui,sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillStyle = 'rgba(255,255,255,.3)';
-    ctx.fillText('DRAWER  ·  ' + this.c.sym + '× SYMMETRY  ·  ' + pct + '%', W / 2, 56);
+    ctx.fillStyle = 'rgba(255,255,255,.32)';
+    ctx.fillText('DRAWER  ·  ' + this.label().toUpperCase() + '  ·  ' + pct + '%', W / 2, 56);
     ctx.restore();
   }
 };
@@ -1784,6 +2192,13 @@ function buildPanel() {
   const key = S.modeKey;
   const c = cfgFor(key);
   let html = `<h3>${MODES[key].title}</h3><div class="ph">Changes restart the run</div>`;
+  html += `<div class="row"><label>Your photo<b id="phName">${PHOTO.ready ? PHOTO.name : 'none'}</b></label>
+    <div class="chips"><div class="chip" id="btnPhoto">Load photo…</div>
+    <div class="chip" id="btnPhotoClear">Clear</div></div>
+    <input type="file" id="phFile" accept="image/*" style="display:none">
+    <div style="font-size:10.5px;color:var(--dim);margin-top:7px;line-height:1.45">
+      ${PHOTO.ready ? 'Drawer will draw the photo\'s own edges. Other modes can wear it on the balls.'
+        : 'Drawer can draw the photo itself; balls can wear it as a skin.'}</div></div>`;
   if (key === 'weapon') {
     html += rowChips('Style', 'style', [
       { v: 'growing', t: 'Growing weapons' }, { v: 'pickups', t: 'Pickups' }, { v: 'orbit', t: 'Orbit' }
@@ -1798,7 +2213,18 @@ function buildPanel() {
     html += rowRange('Strings per ball', 'strings', 1, 12, 1, c.strings);
   } else if (key === 'escape') {
     html += rowRange('Rings', 'rings', 4, 16, 1, c.rings);
+    html += `<div class="row"><label>Music<b id="auName">${AUDIO.ready ? AUDIO.name : 'none'}</b></label>
+      <div class="chips"><div class="chip" id="btnAudio">Load music…</div>
+      <div class="chip" id="btnAudioStop">Stop</div></div>
+      <input type="file" id="auFile" accept="audio/*" style="display:none">
+      <div style="font-size:10.5px;color:var(--dim);margin-top:7px;line-height:1.45">
+        Gaps widen on the mids, rings breathe on the bass and spin faster on the treble.</div></div>`;
   } else if (key === 'drawer') {
+    html += rowChips('Pattern', 'family', [
+      { v: 'random', t: 'Random' }, { v: 'rose', t: 'Mandala' }, { v: 'lissajous', t: 'Lissajous' },
+      { v: 'spiro', t: 'Spirograph' }, { v: 'waves', t: 'Waves' }, { v: 'spiral', t: 'Spiral' },
+      { v: 'scribble', t: 'Scribble' }, { v: 'polygon', t: 'Polygons' }, { v: 'photo', t: 'Your photo' }
+    ], c.family);
     html += rowChips('Symmetry', 'sym', [
       { v: 1, t: '1×' }, { v: 4, t: '4×' }, { v: 6, t: '6×' }, { v: 8, t: '8×' }, { v: 12, t: '12×' }
     ], c.sym);
@@ -1817,6 +2243,7 @@ function buildPanel() {
     }
     html += `</div></div>`;
   }
+  html += rowToggle('Photo on balls', 'photoBalls', S.opts.photoBalls);
   html += rowToggle('Damage numbers', 'dmgNums', S.opts.dmgNums);
   html += rowToggle('Sound', 'sound', S.opts.sound);
   html += `<button class="pri" id="btnRestart" style="width:100%;margin-top:14px;padding:11px">Restart run</button>`;
@@ -1840,16 +2267,50 @@ function buildPanel() {
       const k = ch.dataset.chip;
       let v = ch.dataset.v;
       if (k === 'sym') v = Number(v);
-      STORE[key] = Object.assign(cfgFor(key), STORE[key] || {}, { [k]: v });
+      const patch = { [k]: v };
+      if (k === 'family' && v === 'photo') patch.sym = 1;
+      STORE[key] = Object.assign(cfgFor(key), STORE[key] || {}, patch);
       saveStore();
       buildPanel();
       restart();
     };
   });
+  const ba = el('btnAudio'), bas = el('btnAudioStop'), af = el('auFile');
+  if (ba) ba.onclick = () => af.click();
+  if (af) af.onchange = () => {
+    const f = af.files && af.files[0];
+    if (!f) return;
+    audioLoad(f, () => { buildPanel(); restart(); });
+  };
+  if (bas) bas.onclick = () => { audioStop(); buildPanel(); };
+  const bp = el('btnPhoto'), bpc = el('btnPhotoClear'), pf = el('phFile');
+  if (bp) bp.onclick = () => pf.click();
+  if (pf) pf.onchange = () => {
+    const f = pf.files && pf.files[0];
+    if (!f) return;
+    photoLoad(f, () => {
+      if (S.modeKey === 'drawer') {
+        STORE.drawer = Object.assign(cfgFor('drawer'), { family: 'photo', sym: 1 });
+      } else {
+        S.opts.photoBalls = true;
+        STORE.opts = Object.assign({}, S.opts);
+      }
+      saveStore();
+      buildPanel();
+      restart();
+    });
+  };
+  if (bpc) bpc.onclick = () => {
+    PHOTO.ready = false; PHOTO.img = null; PHOTO.name = ''; PHOTO.chain = [];
+    S.opts.photoBalls = false;
+    STORE.opts = Object.assign({}, S.opts);
+    saveStore(); buildPanel(); restart();
+  };
   panel.querySelectorAll('[data-tog]').forEach(t => {
     t.onclick = () => {
       const k = t.dataset.tog;
       if (k === 'dmgNums') S.opts.dmgNums = !S.opts.dmgNums;
+      else if (k === 'photoBalls') S.opts.photoBalls = !S.opts.photoBalls;
       else if (k === 'sound') { S.opts.sound = !S.opts.sound; Snd.on = S.opts.sound; }
       STORE.opts = Object.assign({}, S.opts);
       saveStore();
