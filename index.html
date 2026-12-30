@@ -1115,39 +1115,22 @@ function roundRect(x, y, w, h, r) {
    Winner screen (drawn on canvas so it records)
    ------------------------------------------------------------ */
 function drawWinOverlay() {
-  const k = Math.min(1, S.winT / 0.4);
-  ctx.save();
-  ctx.globalAlpha = 0.66 * k;
-  ctx.fillStyle = '#04050a';
-  ctx.fillRect(0, 0, W, H);
-  ctx.restore();
-
-  const cy = H * 0.44;
+  const name = S.winner || '';
+  if (!name) return;
+  const k = Math.min(1, S.winT / 0.45);           // short fade in, then it stays
+  const cy = H * 0.5;
+  const size = Math.min(W * 0.24, W * 1.7 / Math.max(5, name.length)) * (0.94 + 0.06 * k);
   ctx.save();
   ctx.globalAlpha = k;
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.font = '800 22px "Segoe UI",system-ui,sans-serif';
-  ctx.fillStyle = 'rgba(255,255,255,.5)';
-  ctx.fillText('W I N N E R', W / 2, cy - 78);
-
-  const size = Math.min(96, 640 / Math.max(6, (S.winner || '').length) * 1.35);
-  ctx.font = `900 ${size}px "Segoe UI",system-ui,sans-serif`;
-  ctx.shadowColor = hsl(S.winnerHue, 100, 60);
-  ctx.shadowBlur = 40;
-  ctx.fillStyle = hsl(S.winnerHue, 100, 68);
-  ctx.fillText(S.winner || '', W / 2, cy);
-  ctx.shadowBlur = 0;
-  ctx.strokeStyle = 'rgba(255,255,255,.85)';
-  ctx.lineWidth = 1.6;
-  ctx.strokeText(S.winner || '', W / 2, cy);
-
-  ctx.font = '700 15px "Segoe UI",system-ui,sans-serif';
-  ctx.fillStyle = 'rgba(255,255,255,.45)';
-  ctx.fillText(S.mode && S.mode.subtitle ? S.mode.subtitle() : '', W / 2, cy + 78);
-
-  ctx.font = '700 14px "Segoe UI",system-ui,sans-serif';
-  ctx.fillStyle = 'rgba(255,255,255,.34)';
-  ctx.fillText('seed ' + (S.seed || '-') + '  ·  ↻ Replay', W / 2, cy + 108);
+  ctx.font = '900 ' + Math.round(size) + 'px "Segoe UI",system-ui,sans-serif';
+  ctx.shadowColor = hsl(S.winnerHue, 100, 55, 0.9);
+  ctx.shadowBlur = Math.round(size * 0.34);
+  ctx.lineWidth = Math.max(2, size * 0.02);
+  ctx.strokeStyle = 'rgba(0,0,0,.55)';
+  ctx.strokeText(name, W / 2, cy);
+  ctx.fillStyle = hsl(S.winnerHue, 100, 66);
+  ctx.fillText(name, W / 2, cy);
   ctx.restore();
 }
 
@@ -1216,7 +1199,6 @@ function frame(now) {
   }
   if (S.goT > 0) S.goT = Math.max(0, S.goT - dt);
   if (S.over) S.winT += dt;
-  if (S.over && S.winner) setStat('winner \u00b7 ' + S.winner);
   audioTick(now);
   if (!S.paused) stepFx(dt);
 
@@ -1231,10 +1213,10 @@ function frame(now) {
   drawNums();
   ctx.restore();
 
-  /* no end-of-match overlay on the canvas: the winner is in the top bar,
-     so the recording shows only the arena and anything he typed himself */
+  if (S.over && S.winner && !(S.mode && S.mode.noOverlay)) drawWinOverlay();
   drawOverlayText();
   drawCountdown();
+  if (S.over && S.winner) setStat('winner \u00b7 ' + S.winner);
   if (window.__recSink) window.__recSink();
   requestAnimationFrame(frame);
 }
@@ -3270,7 +3252,7 @@ function saveOvr() {
   saveStore();
 }
 function seedRow() {
-  const hist = (STORE.seeds || []).filter(Boolean).slice(0, 4);
+  const hist = (STORE.seeds || []).filter(Boolean).slice(0, 3);
   const nm = k => (MODES[k] ? MODES[k].title.split(' ')[0] : k);
   return `<div class="row"><label>Match seed<b id="seedNow">${S.seed || '-'}</b></label>
     <div class="chips" style="margin-bottom:7px">
@@ -3868,7 +3850,7 @@ function snapshotRun(seed, cfg) {
   S.snap = runSnapshot(seed, cfg);
   const hist = (STORE.seeds || []).filter(e => e && !(e.m === S.snap.m && e.s === S.snap.s));
   hist.unshift(S.snap);
-  STORE.seeds = hist.slice(0, 6);
+  STORE.seeds = hist.slice(0, 3);
   saveStore();
 }
 function applySnapshot(snap) {
