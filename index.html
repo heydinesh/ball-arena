@@ -29,7 +29,7 @@
   .brand{font-weight:800;letter-spacing:.14em;font-size:12px;color:#fff;opacity:.9}
   .brand span{color:var(--acc)}
   #modeName{font-size:11.5px;color:var(--dim);letter-spacing:.1em;text-transform:uppercase;
-    margin-left:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+    margin-left:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:0 0 auto;max-width:32vw}
   .acts{display:flex;gap:6px;align-items:center}
   button{font-family:inherit;font-size:11.5px;font-weight:600;letter-spacing:.03em;
     color:var(--txt);background:rgba(255,255,255,.055);border:1px solid var(--line);
@@ -125,6 +125,9 @@
     display:none;padding:11px 22px;font-size:13px}
   #again.show{display:block}
   body.hideui #topbar,body.hideui #hint{opacity:0;pointer-events:none}
+  @media (max-width:920px){.brand{display:none}#modeName{max-width:24vw}}
+  #modeStat{font-size:11px;letter-spacing:.08em;color:var(--dim);margin-left:2px;flex:1 1 auto;
+    min-width:0;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;white-space:nowrap}
 </style>
 </head>
 <body>
@@ -134,6 +137,7 @@
   <div id="topbar">
     <div class="brand">BALL<span>ARENA</span></div>
     <div id="modeName">Weapon Ball Battle</div>
+    <div id="modeStat"></div>
     <div class="acts">
       <button id="btnPause" title="Pause / resume (Space)">❚❚ Pause</button>
       <select id="speedSel" title="Simulation speed">
@@ -152,7 +156,6 @@
 
   <div id="recBadge"><i></i><span id="recTime">REC 0:00</span></div>
   <button id="again">Fight again</button>
-  <div id="hint">Space pause · R restart · H hide UI · 2–8 named fighters</div>
 
   <div id="home" class="overlay show"><div class="wrap">
     <div class="hero">
@@ -178,12 +181,12 @@
 /* ============================================================
    BALL ARENA — shared engine
    ============================================================ */
-const W = 720, H = 1280, TAU = Math.PI * 2;
+let W = 720, H = 1280;
+const TAU = Math.PI * 2;
 const cv = document.getElementById('cv');
 const ctx = cv.getContext('2d', { alpha: false });
 
-const rnd  = (a, b) => a + Math.random() * (b - a);
-const rint = (a, b) => Math.floor(a + Math.random() * (b - a + 1));
+const rnd  = (a, b) => a + Math.random() * (b - a);const rint = (a, b) => Math.floor(a + Math.random() * (b - a + 1));
 const pick = a => a[Math.floor(Math.random() * a.length)];
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -461,15 +464,83 @@ function drawNums() {
 /* ------------------------------------------------------------
    Drawing helpers
    ------------------------------------------------------------ */
-function clearBg() {
-  ctx.fillStyle = '#05060c';
-  ctx.fillRect(0, 0, W, H);
-  const g = ctx.createRadialGradient(W / 2, H * 0.46, 40, W / 2, H * 0.46, W * 0.85);
-  g.addColorStop(0, 'rgba(30,52,110,.5)');
-  g.addColorStop(0.55, 'rgba(10,14,32,.25)');
-  g.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, W, H);
+/* ---------------- backgrounds ---------------- */
+const BG_PRESETS = {
+  glow:      { t: 'Soft glow',  type: 'glow',     a: '#0d1430', b: '#05060c' },
+  warmglow:  { t: 'Warm glow',  type: 'glow',     a: '#2a1230', b: '#08050c' },
+  dusk:      { t: 'Dusk',       type: 'gradient', a: '#1b2a5e', b: '#07080f' },
+  ember:     { t: 'Ember',      type: 'gradient', a: '#3a1030', b: '#0a0508' },
+  teal:      { t: 'Teal',       type: 'gradient', a: '#0a2b2b', b: '#04070a' },
+  forest:    { t: 'Forest',     type: 'gradient', a: '#0c2418', b: '#04070a' },
+  void:      { t: 'Black',      type: 'solid',    a: '#000000' },
+  charcoal:  { t: 'Charcoal',   type: 'solid',    a: '#111318' },
+  slate:     { t: 'Slate',      type: 'solid',    a: '#1b2230' },
+  plum:      { t: 'Plum',       type: 'solid',    a: '#1b1026' },
+  wine:      { t: 'Wine',       type: 'solid',    a: '#1d0f15' },
+  grid:      { t: 'Grid',       type: 'grid',     a: '#0b0e18', b: 'rgba(130,170,255,.09)' },
+  paper:     { t: 'Paper',      type: 'solid',    a: '#efe9dc', light: true },
+  ice:       { t: 'Ice',        type: 'solid',    a: '#e7edf4', light: true },
+  lightgrid: { t: 'Light grid', type: 'grid',     a: '#eceff4', b: 'rgba(20,30,60,.10)', light: true },
+  photo:     { t: 'Photo',      type: 'photo' }
+};
+const BG_RANDOM = ['dusk', 'ember', 'teal', 'forest', 'glow', 'warmglow', 'grid',
+  'charcoal', 'slate', 'plum', 'wine', 'void', 'paper', 'ice', 'lightgrid'];
+
+function resolveBg(id) {
+  if (!id || id === 'random') return pick(BG_RANDOM);
+  return BG_PRESETS[id] ? id : 'glow';
+}
+
+function drawBackground() {
+  const p = BG_PRESETS[S.bgId] || BG_PRESETS.glow;
+  S.bgLight = !!p.light;
+  ctx.save();
+  if (p.type === 'solid') {
+    ctx.fillStyle = p.a;
+    ctx.fillRect(0, 0, W, H);
+  } else if (p.type === 'gradient') {
+    const g = ctx.createLinearGradient(0, 0, W, H);
+    g.addColorStop(0, p.a); g.addColorStop(1, p.b);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  } else if (p.type === 'glow') {
+    ctx.fillStyle = p.b; ctx.fillRect(0, 0, W, H);
+    const g = ctx.createRadialGradient(W / 2, H * 0.46, 40, W / 2, H * 0.46, W * 0.9);
+    g.addColorStop(0, p.a); g.addColorStop(0.55, p.a); g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.globalAlpha = 0.85; ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1;
+  } else if (p.type === 'grid') {
+    ctx.fillStyle = p.a; ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = p.b; ctx.lineWidth = 1;
+    for (let x = 0; x <= W; x += 48) { ctx.beginPath(); ctx.moveTo(x + 0.5, 0); ctx.lineTo(x + 0.5, H); ctx.stroke(); }
+    for (let y = 0; y <= H; y += 48) { ctx.beginPath(); ctx.moveTo(0, y + 0.5); ctx.lineTo(W, y + 0.5); ctx.stroke(); }
+    const g = ctx.createRadialGradient(W / 2, H / 2, W * 0.18, W / 2, H / 2, W * 0.95);
+    g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.42)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  } else if (p.type === 'photo') {
+    const im = (typeof BGPHOTO !== 'undefined' && BGPHOTO) ? BGPHOTO.img : null;
+    if (im) {
+      const s = Math.max(W / im.width, H / im.height);
+      const w = im.width * s, h = im.height * s;
+      ctx.drawImage(im, (W - w) / 2, (H - h) / 2, w, h);
+      ctx.fillStyle = 'rgba(0,0,0,.46)'; ctx.fillRect(0, 0, W, H);
+      const g = ctx.createRadialGradient(W / 2, H * 0.5, W * 0.14, W / 2, H * 0.5, W * 0.95);
+      g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.6)');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    } else {
+      ctx.fillStyle = '#05060c'; ctx.fillRect(0, 0, W, H);
+    }
+  }
+  ctx.restore();
+}
+
+function clearBg() { drawBackground(); }
+
+/* small status readout lives in the top bar, never on the canvas */
+let lastStat = null;
+function setStat(t) {
+  if (t === lastStat) return;
+  lastStat = t;
+  const e = document.getElementById('modeStat');
+  if (e) e.textContent = t || '';
 }
 
 function drawArena(cx, cy, R, hue, alpha) {
@@ -682,7 +753,7 @@ function drawChips(balls) {
     const x = startX + i * (cw + gap);
     const pct = clamp(b.hp / b.maxHp, 0, 1);
     ctx.globalAlpha = 0.92;
-    ctx.fillStyle = 'rgba(255,255,255,.06)';
+    ctx.fillStyle = S.bgLight ? 'rgba(0,0,0,.07)' : 'rgba(255,255,255,.06)';
     roundRect(x, y, cw, 34, 8); ctx.fill();
     ctx.fillStyle = hsl(b.hue, 90, 55, 0.22);
     roundRect(x, y, cw * pct, 34, 8); ctx.fill();
@@ -691,7 +762,7 @@ function drawChips(balls) {
     roundRect(x + 0.5, y + 0.5, cw - 1, 33, 8); ctx.stroke();
     ctx.font = '800 11px "Segoe UI",system-ui,sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#fff';
+    ctx.fillStyle = S.bgLight ? '#0b0d14' : '#fff';
     ctx.fillText(b.name, x + cw / 2, y + 12);
     ctx.font = '700 10px "Segoe UI",system-ui,sans-serif';
     ctx.fillStyle = hsl(b.hue, 100, 82, 0.9);
@@ -784,17 +855,24 @@ function frame(now) {
   ctx.restore();
 
   if (S.over && !(S.mode && S.mode.noOverlay)) drawWinOverlay();
-  if (S.paused && !S.over) {
-    ctx.save();
-    ctx.fillStyle = 'rgba(0,0,0,.5)'; ctx.fillRect(0, 0, W, H);
-    ctx.fillStyle = '#fff'; ctx.font = '800 34px "Segoe UI",system-ui,sans-serif';
-    ctx.textAlign = 'center'; ctx.fillText('PAUSED', W / 2, H / 2);
-    ctx.font = '600 14px "Segoe UI",system-ui,sans-serif';
-    ctx.fillStyle = 'rgba(255,255,255,.5)';
-    ctx.fillText('Space to resume', W / 2, H / 2 + 34);
-    ctx.restore();
-  }
+  if (window.__recSink) window.__recSink();
   requestAnimationFrame(frame);
+}
+
+/* 9:16 (Shorts) by default, 16:9 on request */
+function setFormat(f) {
+  const wide = f === '16:9';
+  W = wide ? 1280 : 720;
+  H = wide ? 720 : 1280;
+  cv.width = W; cv.height = H;
+  if (wide) {
+    cv.style.height = 'auto';
+    cv.style.width = 'min(100vw, calc((100vh - 48px) * 16 / 9))';
+  } else {
+    cv.style.height = 'calc(100vh - 48px)';
+    cv.style.width = 'auto';
+  }
+  if (S.mode) restart();
 }
 /* ============================================================
    PHOTO — load a picture from the laptop, analyse it in the
@@ -806,6 +884,23 @@ const PHOTO = {
   gw: 0, gh: 0, gray: null, col: null,
   chain: [], segs: [], dots: [], n: 0, gwUsed: 0, ghUsed: 0
 };
+
+/* separate picture used only as the stage background */
+const BGPHOTO = { img: null, ready: false, name: '' };
+function bgPhotoLoad(file, done) {
+  const fr = new FileReader();
+  fr.onload = () => {
+    const im = new Image();
+    im.onload = () => {
+      BGPHOTO.img = im; BGPHOTO.name = file.name || 'photo'; BGPHOTO.ready = true;
+      if (done) done();
+    };
+    im.onerror = () => { if (done) done(); };
+    im.src = fr.result;
+  };
+  fr.onerror = () => { if (done) done(); };
+  fr.readAsDataURL(file);
+}
 
 function photoLoad(file, done) {
   const fr = new FileReader();
@@ -1370,15 +1465,6 @@ const WeaponMode = {
       ctx.restore();
     }
 
-    // small caption for growing (chips are off there)
-    if (c.style === 'growing') {
-      ctx.save();
-      ctx.font = '800 12px "Segoe UI",system-ui,sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = 'rgba(255,255,255,.32)';
-      ctx.fillText('GROWING WEAPONS  ·  HP INSIDE THE BALL', W / 2, 56);
-      ctx.restore();
-    }
   }
 };
 /* ============================================================
@@ -1503,19 +1589,8 @@ const FlagMode = {
       ctx.restore();
       drawBall(b, { hp: false });
       drawName(b, this.balls, this.cx, this.cy);
-      ctx.save();
-      ctx.font = '800 13px "Segoe UI",system-ui,sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = 'rgba(255,255,255,.55)';
-      ctx.fillText(left + ' left', b.x, b.y + b.r + 42);
-      ctx.restore();
     }
-    ctx.save();
-    ctx.font = '800 12px "Segoe UI",system-ui,sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = 'rgba(255,255,255,.3)';
-    ctx.fillText('STRING CUT  ·  LAST BALL HOLDING A STRING WINS', W / 2, 56);
-    ctx.restore();
+    setStat(S.over ? '' : this.balls.filter(x => x.alive).length + ' left');
   }
 };
 
@@ -1679,13 +1754,7 @@ const EscapeMode = {
       ctx.restore();
     }
 
-    ctx.save();
-    ctx.font = '800 12px "Segoe UI",system-ui,sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = 'rgba(255,255,255,.32)';
-    if (!S.over) ctx.fillText('ESCAPE  ·  ' + Math.min(this.cur, this.rings.length) + ' / ' + this.rings.length + ' RINGS'
-      + (AUDIO.ready && AUDIO.playing ? '  ·  ' + AUDIO.name.toUpperCase().slice(0, 22) : ''), W / 2, 56);
-    ctx.restore();
+    setStat(S.over ? '' : Math.min(this.cur, this.rings.length) + ' / ' + this.rings.length + ' rings');
   }
 };
 
@@ -1938,12 +2007,7 @@ const DrawerMode = {
       ctx.restore();
     }
     const pct = Math.min(100, Math.round(this.t / this.c.dur * 100));
-    ctx.save();
-    ctx.font = '800 12px "Segoe UI",system-ui,sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = 'rgba(255,255,255,.32)';
-    if (!S.over) ctx.fillText('DRAWER  ·  ' + this.label().toUpperCase() + '  ·  ' + pct + '%', W / 2, 56);
-    ctx.restore();
+    setStat(S.over ? '' : this.label() + ' · ' + pct + '%');
   }
 };
 
@@ -2041,12 +2105,7 @@ const BreakerMode = {
       ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
       ctx.restore();
     }
-    ctx.save();
-    ctx.font = '800 12px "Segoe UI",system-ui,sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = 'rgba(255,255,255,.3)';
-    if (!S.over) ctx.fillText('BREAKER  ·  ' + this.broken + ' / ' + this.total + ' BROKEN', W / 2, 56);
-    ctx.restore();
+    setStat(S.over ? '' : this.broken + ' / ' + this.total + ' broken');
   }
 };
 
@@ -2132,12 +2191,7 @@ const AccumulateMode = {
       ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
     }
     ctx.restore();
-    ctx.save();
-    ctx.font = '800 12px "Segoe UI",system-ui,sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = 'rgba(255,255,255,.3)';
-    if (!S.over) ctx.fillText('ACCUMULATE  ·  ' + this.balls.length + ' BALLS', W / 2, 56);
-    ctx.restore();
+    setStat(S.over ? '' : this.balls.length + (this.balls.length === 1 ? ' ball' : ' balls'));
   }
 };
 /* ============================================================
@@ -2174,9 +2228,14 @@ function saveStore() {
   try { localStorage.setItem('ballarena.v1', JSON.stringify(STORE)); } catch (e) {}
 }
 if (STORE.opts) Object.assign(S.opts, STORE.opts);
+const MODE_BG = {
+  weapon: 'ember', flag: 'dusk', escape: 'void',
+  drawer: 'charcoal', breaker: 'grid', accumulate: 'teal'
+};
 function cfgFor(key) {
   const d = Object.assign({}, MODES[key].defaults, STORE[key] || {});
   if (!d.names) d.names = NAMES.slice();
+  if (!d.bg) d.bg = MODE_BG[key] || 'glow';
   return d;
 }
 
@@ -2294,6 +2353,29 @@ function rowChips(label, key, opts, val) {
 function rowToggle(label, key, val) {
   return `<div class="tog ${val ? 'on' : ''}" data-tog="${key}"><span>${label}</span><span class="sw"></span></div>`;
 }
+function bgRow(val) {
+  const swatch = p => p.type === 'photo' ? 'linear-gradient(135deg,#3ad9ff,#ff4d6d)'
+    : p.type === 'gradient' ? `linear-gradient(135deg,${p.a},${p.b})`
+    : p.type === 'glow' ? `radial-gradient(circle at 50% 40%,${p.a},${p.b})`
+    : p.type === 'grid' ? `repeating-linear-gradient(0deg,${p.a} 0 2px,${p.b} 2px 4px)`
+    : p.a;
+  let s = `<div class="row"><label>Background<b>${val === 'random' ? 'random' : (BG_PRESETS[val] ? BG_PRESETS[val].t : '')}</b></label><div class="chips">`;
+  for (const id of Object.keys(BG_PRESETS)) {
+    const p = BG_PRESETS[id];
+    s += `<div class="chip ${id === val ? 'on' : ''}" data-chip="bg" data-v="${id}" title="${p.t}">
+      <i style="display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:5px;
+      vertical-align:-1px;box-shadow:0 0 0 1px rgba(255,255,255,.18);background:${swatch(p)}"></i>${p.t}</div>`;
+  }
+  s += `<div class="chip ${val === 'random' ? 'on' : ''}" data-chip="bg" data-v="random">Random</div></div>`;
+  s += `<div style="font-size:10.5px;color:var(--dim);margin-top:7px;line-height:1.45">`
+    + (val === 'random' ? 'A different one every run, always dark enough for the balls.'
+      : val === 'photo' ? (BGPHOTO.ready ? 'Using ' + BGPHOTO.name : 'No background photo yet — load one below.')
+      : 'Stays behind the action.') + `</div>`;
+  s += `<div class="chips" style="margin-top:6px"><div class="chip" id="btnBgPhoto">Background photo…</div>`;
+  if (BGPHOTO.ready) s += `<div class="chip" id="btnBgPhotoClear">Clear</div>`;
+  s += `</div><input type="file" id="bgFile" accept="image/*" style="display:none"></div>`;
+  return s;
+}
 
 function buildPanel() {
   const key = S.modeKey;
@@ -2307,6 +2389,10 @@ function buildPanel() {
     <div style="font-size:10.5px;color:var(--dim);margin-top:7px;line-height:1.45">
       ${PHOTO.ready ? 'Drawer will draw the photo\'s own edges. Other modes can wear it on the balls.'
         : 'Drawer can draw the photo itself; balls can wear it as a skin.'}</div></div>`;
+  html += bgRow(c.bg);
+  html += rowChips('Format', 'format', [
+    { v: '9:16', t: '9:16 · Shorts' }, { v: '16:9', t: '16:9 · wide' }
+  ], STORE.format || '9:16');
   if (key === 'weapon') {
     html += rowChips('Style', 'style', [
       { v: 'growing', t: 'Growing weapons' }, { v: 'pickups', t: 'Pickups' }, { v: 'orbit', t: 'Orbit' }
@@ -2380,6 +2466,7 @@ function buildPanel() {
       const k = ch.dataset.chip;
       let v = ch.dataset.v;
       if (k === 'sym') v = Number(v);
+      if (k === 'format') { STORE.format = v; saveStore(); setFormat(v); buildPanel(); return; }
       const patch = { [k]: v };
       if (k === 'family' && v === 'photo') patch.sym = 1;
       STORE[key] = Object.assign(cfgFor(key), STORE[key] || {}, patch);
@@ -2418,6 +2505,21 @@ function buildPanel() {
     BALLPHOTO.length = 0;
     S.opts.photoBalls = false;
     STORE.opts = Object.assign({}, S.opts);
+    saveStore(); buildPanel(); restart();
+  };
+  const bgp = el('btnBgPhoto'), bgf = el('bgFile'), bgc = el('btnBgPhotoClear');
+  if (bgp) bgp.onclick = () => bgf.click();
+  if (bgf) bgf.onchange = () => {
+    const f = bgf.files && bgf.files[0];
+    if (!f) return;
+    bgPhotoLoad(f, () => {
+      STORE[key] = Object.assign(cfgFor(key), STORE[key] || {}, { bg: 'photo' });
+      saveStore(); buildPanel(); restart();
+    });
+  };
+  if (bgc) bgc.onclick = () => {
+    BGPHOTO.img = null; BGPHOTO.ready = false; BGPHOTO.name = '';
+    STORE[key] = Object.assign(cfgFor(key), STORE[key] || {}, { bg: 'glow' });
     saveStore(); buildPanel(); restart();
   };
   panel.querySelectorAll('[data-tog]').forEach(t => {
@@ -2483,6 +2585,8 @@ function openMode(key) {
 
 function startRun() {
   const cfg = cfgFor(S.modeKey);
+  S.bgId = resolveBg(cfg.bg);
+  setStat('');
   S.mode.init(cfg);
   S.running = true;
   S.over = false;
@@ -2517,7 +2621,7 @@ function showAgain(v) {
 again.onclick = () => { restart(); };
 
 /* ---------------- recording ---------------- */
-let rec = null, recChunks = [], recT0 = 0, recTick = null;
+let rec = null, recChunks = [], recT0 = 0, recTick = null, recCv = null;
 let pendingBall = -1;
 
 function pickMime() {
@@ -2538,7 +2642,13 @@ function toggleRec() {
   if (rec && rec.state === 'recording') { rec.stop(); return; }
   if (!window.MediaRecorder) { alert('This browser cannot record. Use Edge or Chrome.'); return; }
   const mime = pickMime();
-  const stream = cv.captureStream(60);
+  // record the portrait frame itself, scaled to a clean upload size
+  const fmt = STORE.format === '16:9' ? [1920, 1080] : [1080, 1920];
+  if (!recCv) recCv = document.createElement('canvas');
+  recCv.width = fmt[0]; recCv.height = fmt[1];
+  const rctx = recCv.getContext('2d');
+  window.__recSink = () => { rctx.drawImage(cv, 0, 0, recCv.width, recCv.height); };
+  const stream = recCv.captureStream(60);
   try {
     rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 8e6 } : undefined);
   } catch (e) {
@@ -2558,6 +2668,7 @@ function toggleRec() {
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 8000);
     rec = null; recChunks = [];
+    window.__recSink = null;
     btnRec.classList.remove('on');
     btnRec.textContent = '● Record';
     recBadge.classList.remove('show');
@@ -2592,6 +2703,7 @@ try {
   const sp = Number(localStorage.getItem('ballarena.speed'));
   if (sp && sp >= 0.25 && sp <= 2) { S.userSpeed = sp; speedSel.value = String(sp); }
 } catch (e) {}
+try { setFormat(STORE.format || '9:16'); } catch (e) {}
 btnRec.onclick = toggleRec;
 btnModes.onclick = () => { home.classList.add('show'); buildHome(); };
 btnSet.onclick = () => { buildPanel(); panel.classList.toggle('show'); };
