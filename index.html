@@ -42,7 +42,14 @@
   select{font-family:inherit;font-size:11.5px;font-weight:600;color:var(--txt);
     background:rgba(255,255,255,.055);border:1px solid var(--line);border-radius:8px;
     padding:7px 8px;cursor:pointer;outline:none}
-  select:hover{background:rgba(255,255,255,.12)}
+  select:hover{background:#1d2438}
+  /* every dropdown: dark list, light readable options, clear highlight (Edge/Windows native popup) */
+  html{color-scheme:dark}
+  select{color-scheme:dark;background:#151a2b}
+  select option{background-color:#10141f;color:#eef2fa}
+  select option:checked{background-color:#0b3346;color:#ffffff}
+  select option:hover{background-color:#0b3346;color:#ffffff}
+  select:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
   button.pri{background:linear-gradient(180deg,#3ad9ff,#1ba6d8);color:#001018;border-color:#3ad9ff;
     font-weight:800}
   @keyframes pulse{50%{opacity:.55}}
@@ -94,7 +101,7 @@
     background:rgba(255,255,255,.13);outline:none}
   input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;
     border-radius:50%;background:var(--acc);cursor:pointer;box-shadow:0 0 10px rgba(49,209,255,.8)}
-  input[type=text]{width:100%;background:rgba(255,255,255,.05);border:1px solid var(--line);
+  input[type=text]{width:100%;background:#151a2b;border:1px solid var(--line);
     border-radius:7px;color:var(--txt);font-family:inherit;font-size:12px;padding:7px 9px;outline:none}
   input[type=text]:focus{border-color:var(--acc)}
   .chips{display:flex;flex-wrap:wrap;gap:6px}
@@ -121,9 +128,6 @@
   #hint{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);font-size:10.5px;
     color:rgba(255,255,255,.28);letter-spacing:.05em;z-index:15;pointer-events:none;
     white-space:nowrap}
-  #again{position:absolute;left:50%;bottom:16%;transform:translateX(-50%);z-index:26;
-    display:none;padding:11px 22px;font-size:13px}
-  #again.show{display:block}
   body.hideui #topbar,body.hideui #hint{opacity:0;pointer-events:none}
   @media (max-width:920px){.brand{display:none}#modeName{max-width:24vw}}
   #modeStat{font-size:11px;letter-spacing:.08em;color:var(--dim);margin-left:2px;flex:1 1 auto;
@@ -136,7 +140,7 @@
   #pickSV{width:190px;height:120px;border-radius:8px;cursor:crosshair;touch-action:none;display:block}
   #pickHue{width:190px;height:14px;border-radius:7px;cursor:pointer;touch-action:none;display:block}
   #picker .prow{display:flex;gap:6px;align-items:center}
-  #pickHex{flex:1;min-width:0;background:rgba(255,255,255,.06);border:1px solid var(--line);
+  #pickHex{flex:1;min-width:0;background:#151a2b;border:1px solid var(--line);
     color:var(--txt);border-radius:7px;padding:6px 8px;font-size:11px;font-family:inherit}
   #picker .psw{display:grid;grid-template-columns:repeat(8,1fr);gap:4px}
   #picker .psw i{height:16px;border-radius:4px;cursor:pointer;box-shadow:0 0 0 1px rgba(255,255,255,.12)}
@@ -152,6 +156,7 @@
     <div id="modeName">Weapon Ball Battle</div>
     <div id="modeStat"></div>
     <div class="acts">
+      <button id="btnStart" class="pri" title="Start / restart the run">▶ Start</button>
       <button id="btnPause" title="Pause / resume (Space)">❚❚ Pause</button>
       <select id="speedSel" title="Simulation speed">
         <option value="0.25">0.25×</option>
@@ -161,6 +166,7 @@
         <option value="2">2×</option>
       </select>
       <button id="btnRand">⟳ Randomize</button>
+      <button id="btnReplayTop" title="Replay the last match">↻ Replay</button>
       <button id="btnSet">⚙ Settings</button>
       <button id="btnRec" class="rec">● Record</button>
       <button id="btnModes">☰ Modes</button>
@@ -168,7 +174,6 @@
   </div>
 
   <div id="recBadge"><i></i><span id="recTime">REC 0:00</span></div>
-  <button id="again">Fight again</button>
 
   <div id="home" class="overlay show"><div class="wrap">
     <div class="hero">
@@ -205,8 +210,19 @@ const TAU = Math.PI * 2;
 const cv = document.getElementById('cv');
 const ctx = cv.getContext('2d', { alpha: false });
 
-const rnd  = (a, b) => a + Math.random() * (b - a);const rint = (a, b) => Math.floor(a + Math.random() * (b - a + 1));
-const pick = a => a[Math.floor(Math.random() * a.length)];
+/* ---- deterministic random: a seed decides the whole match ---- */
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let RNG = Math.random;          // the stream in use: seeded during init/step, plain while drawing
+const RND = () => RNG();
+const rnd  = (a, b) => a + RND() * (b - a);const rint = (a, b) => Math.floor(a + RND() * (b - a + 1));
+const pick = a => a[Math.floor(RND() * a.length)];
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
 const hsl = (h, s, l, a) =>
@@ -261,7 +277,12 @@ function drawBallTexture(b, kind) {
   }
   ctx.restore();
 }
-const OVR = { text: '', pos: 'top', bold: true, italic: false, size: 1, colour: '#ffffff', x: null, y: null, box: null, runs: [] };   // runs = per-selection colour/size
+function newTextLine() {
+  return { text: '', pos: 'top', bold: true, italic: false, size: 1, colour: '#ffffff',
+    x: null, y: null, box: null, runs: [] };   // runs = per-selection colour/size
+}
+let OVR = newTextLine();       // the line currently being edited
+const TEXTS = [OVR];           // every line on the frame
 const ARENA = { shape: 'circle', sides: 6, hue: null, tex: 'none' };   // arena shape, boundary colour, texture
 
 function arenaSides() {
@@ -270,6 +291,59 @@ function arenaSides() {
   return 0;
 }
 function arenaInradius(R, n) { return R * Math.cos(Math.PI / n); }
+/* radius of the circle every spawn has to stay inside for the current arena shape */
+function spawnBoundary(R) { const n = arenaSides(); return n ? arenaInradius(R, n) : R; }
+
+/* ------------------------------------------------------------
+   Spawn placement
+   1. a safe ring inside the arena, every ball at least two radii
+      from the boundary
+   2. equal angular spacing on that ring
+   3. centre-to-centre distance >= both radii + a gap
+   4. if that does not fit, shrink the balls (and their weapons) - never overlap
+   ------------------------------------------------------------ */
+function spawnRing(n, cx, cy, R, radii, weaponLen) {
+  const wl = weaponLen || 0;
+  const maxR0 = Math.max.apply(null, radii);
+  const fit = sc => {
+    const mR = maxR0 * sc;
+    const gap = Math.max(12, 0.34 * mR);
+    const need = (2 * mR + gap + 2 * wl * sc) / (2 * Math.sin(Math.PI / n));
+    return { mR, gap, need, allow: R - 2 * mR };
+  };
+  let sc = 1, f = fit(1);
+  while (f.need > f.allow && sc > 0.52) { sc = Math.round((sc - 0.03) * 100) / 100; f = fit(sc); }
+  const ring = Math.max(f.mR * 1.35, Math.min(f.need, f.allow));
+  const pts = [];
+  for (let i = 0; i < n; i++) {
+    const a = -Math.PI / 2 + i * TAU / n + 0.15;
+    pts.push({ a, x: cx + Math.cos(a) * ring, y: cy + Math.sin(a) * ring, r: radii[i] * sc });
+  }
+  return { pts, ring, scale: sc, gap: f.gap, maxR: f.mR };
+}
+
+/* assert the spawn before a match starts: loud, never a silent bad match */
+function checkSpawn(balls, cx, cy, R, label) {
+  const bad = [];
+  const lim = spawnBoundary(R);
+  for (const b of balls) {
+    const d = Math.hypot(b.x - cx, b.y - cy);
+    if (d + b.r > lim - b.r + 0.5) bad.push('too close to the edge: ' + (b.name || b.id) +
+      ' (needs ' + (d + 2 * b.r).toFixed(1) + ' <= ' + lim.toFixed(1) + ')');
+  }
+  for (let i = 0; i < balls.length; i++) for (let j = i + 1; j < balls.length; j++) {
+    const A = balls[i], B = balls[j];
+    const d = Math.hypot(A.x - B.x, A.y - B.y);
+    if (d < A.r + B.r + 6) bad.push('overlapping spawn: ' + (A.name || A.id) + ' / ' + (B.name || B.id) +
+      ' (' + d.toFixed(1) + ' < ' + (A.r + B.r + 6).toFixed(1) + ')');
+  }
+  if (bad.length) {
+    console.error('SPAWN CHECK FAILED [' + label + ']: ' + bad.join(' | '));
+    if (window.__spawnStrict) throw new Error('spawn check failed [' + label + ']: ' + bad.join(' | '));
+    setStat('spawn check failed - see console');
+  }
+  return bad;
+}
 function arenaPath(cx, cy, R) {
   const n = arenaSides();
   ctx.beginPath();
@@ -418,10 +492,17 @@ const S = {
   runId: 0,
   speed: 1,
   userSpeed: 1,
+  seed: 0,
+  rng: null,
+  snap: null,
+  replaying: false,
+  countdown: 0,
+  countSeen: 0,
+  goT: 0,
   winnerHue: 196,
   winT: 0,
   recording: false,
-  opts: { sound: true, dmgNums: false, photoBalls: false, faces: true }
+  opts: { sound: true, dmgNums: false, photoBalls: false, faces: true, countdown: true }
 };
 
 /* run-scoped timer: never fires into a restarted run */
@@ -1063,6 +1144,36 @@ function drawWinOverlay() {
   ctx.font = '700 15px "Segoe UI",system-ui,sans-serif';
   ctx.fillStyle = 'rgba(255,255,255,.45)';
   ctx.fillText(S.mode && S.mode.subtitle ? S.mode.subtitle() : '', W / 2, cy + 78);
+
+  ctx.font = '700 14px "Segoe UI",system-ui,sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,.34)';
+  ctx.fillText('seed ' + (S.seed || '-') + '  ·  ↻ Replay', W / 2, cy + 108);
+  ctx.restore();
+}
+
+/* ------------------------------------------------------------
+   3-2-1 countdown
+   ------------------------------------------------------------ */
+function drawCountdown() {
+  if (!(S.countdown > 0) && !(S.goT > 0)) return;
+  const go = !(S.countdown > 0);
+  const txt = go ? 'GO!' : String(Math.ceil(S.countdown));
+  const frac = go ? 1 - Math.min(1, S.goT / 0.45) : 1 - (S.countdown - Math.floor(S.countdown));
+  const pop = go ? 1 + 0.25 * Math.min(1, (1 - S.goT / 0.45) * 2) : 0.82 + 0.34 * Math.min(1, frac * 2.2);
+  const alpha = go ? Math.min(1, S.goT / 0.28) : Math.min(1, 0.35 + frac * 3);
+  const cy = H * 0.46;
+  ctx.save();
+  ctx.globalAlpha = alpha * 0.55;
+  ctx.fillStyle = '#04050a';
+  ctx.beginPath(); ctx.arc(W / 2, cy, W * 0.2 * pop, 0, TAU); ctx.fill();
+  ctx.globalAlpha = alpha;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = '900 ' + Math.round(W * 0.24 * pop) + 'px "Segoe UI",system-ui,sans-serif';
+  ctx.shadowColor = go ? 'rgba(80,255,180,.55)' : 'rgba(0,0,0,.7)';
+  ctx.shadowBlur = 34;
+  ctx.fillStyle = go ? '#8dffc4' : '#ffffff';
+  ctx.fillText(txt, W / 2, cy);
+  ctx.shadowBlur = 0;
   ctx.restore();
 }
 
@@ -1079,16 +1190,30 @@ function frame(now) {
   if (!S.mode) { lastT = now; requestAnimationFrame(frame); return; }
 
   if (S.running && !S.over && !S.paused) {
-    if (S.hitStop > 0) {
-      S.hitStop -= dt;
+    if (S.countdown > 0) {
+      S.countdown = Math.max(0, S.countdown - dt);
+      acc = 0;
+      const cn = Math.ceil(S.countdown);
+      if (cn !== S.countSeen) {
+        S.countSeen = cn;
+        if (cn > 0) Snd.note(cn === 3 ? 4 : cn === 2 ? 5 : 7, 0.12, 'triangle', 0.3);
+        else { Snd.note(12, 0.26, 'triangle', 0.34, 1.3); S.goT = 0.45; }
+      }
     } else {
       acc += dt * S.slow * S.speed * (S.userSpeed || 1);
       let n = 0;
-      while (acc >= STEP && n < 16) { S.mode.step(STEP); acc -= STEP; n++; S.t += STEP; }
+      while (acc >= STEP && n < 16) {
+        acc -= STEP; n++; S.t += STEP;
+        if (S.hitStop > 0) { S.hitStop -= STEP; continue; }   // per-step, so a replay matches exactly
+        RNG = S.rng || Math.random;
+        try { S.mode.step(STEP); } finally { RNG = Math.random; }
+      }
       if (n >= 16) acc = 0;
     }
   }
+  if (S.goT > 0) S.goT = Math.max(0, S.goT - dt);
   if (S.over) S.winT += dt;
+  if (S.over && S.winner) setStat('winner \u00b7 ' + S.winner);
   audioTick(now);
   if (!S.paused) stepFx(dt);
 
@@ -1103,20 +1228,22 @@ function frame(now) {
   drawNums();
   ctx.restore();
 
-  if (S.over && !(S.mode && S.mode.noOverlay)) drawWinOverlay();
+  /* no end-of-match overlay on the canvas: the winner is in the top bar,
+     so the recording shows only the arena and anything he typed himself */
   drawOverlayText();
+  drawCountdown();
   if (window.__recSink) window.__recSink();
   requestAnimationFrame(frame);
 }
 
 /* the user's own line of text, on the frame so it records */
-function ovrSegments() {
-  const t = OVR.text || '';
+function ovrSegments(L) {
+  const t = L.text || '';
   const per = [];
   for (let i = 0; i < t.length; i++) {
-    per.push({ c: OVR.colour || '#ffffff', b: OVR.bold !== false, it: !!OVR.italic, s: OVR.size || 1 });
+    per.push({ c: L.colour || '#ffffff', b: L.bold !== false, it: !!L.italic, s: L.size || 1 });
   }
-  for (const r of (OVR.runs || [])) {
+  for (const r of (L.runs || [])) {
     for (let i = Math.max(0, r.a); i < Math.min(t.length, r.b); i++) {
       if (r.c) per[i].c = r.c;
       if (r.s) per[i].s = r.s;
@@ -1135,10 +1262,14 @@ function ovrSegments() {
 }
 
 function drawOverlayText() {
-  const t = (OVR.text || '').trim();
-  if (!t) return;
-  const base = Math.round(W * 0.055 * (OVR.size || 1));
-  const segs = ovrSegments();
+  for (const L of TEXTS) drawTextLine(L);
+}
+
+function drawTextLine(L) {
+  const t = (L.text || '').trim();
+  if (!t) { L.box = null; return; }
+  const base = Math.round(W * 0.055 * (L.size || 1));
+  const segs = ovrSegments(L);
   const fontOf = (s, size) => (s.it ? 'italic ' : '') + (s.b === false ? '500 ' : '800 ')
     + Math.round(size) + 'px "Segoe UI",system-ui,sans-serif';
   let total = 0;
@@ -1151,8 +1282,8 @@ function drawOverlayText() {
     widths.push(w);
     total += w;
   }
-  const tx = OVR.x != null ? OVR.x * W : W / 2;
-  const y = OVR.y != null ? OVR.y * H : (OVR.pos === 'bottom' ? H - base * 1.9 : base * 2.1);
+  const tx = L.x != null ? L.x * W : W / 2;
+  const y = L.y != null ? L.y * H : (L.pos === 'bottom' ? H - base * 1.9 : base * 2.1);
   ctx.save();
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
@@ -1170,7 +1301,7 @@ function drawOverlayText() {
     ctx.fillText(sg.t, x, y);
     x += widths[i];
   }
-  OVR.box = { x: tx - total / 2 - base * 0.5, y: y - base * 0.78, w: total + base, h: base * 1.56 };
+  L.box = { x: tx - total / 2 - base * 0.5, y: y - base * 0.78, w: total + base, h: base * 1.56 };
   ctx.restore();
 }
 
@@ -1499,29 +1630,30 @@ const WeaponMode = {
     this.cx = W / 2; this.cy = H / 2 + 30; this.R = 322;
     const n = clamp(c.n | 0, 2, 8);
     const r0 = n <= 2 ? 68 : n <= 3 ? 58 : n <= 4 ? 50 : n <= 6 ? 42 : 36;
+    const radii = [];
+    for (let i = 0; i < n; i++) radii.push(r0 * ballScale(i));
+    const wl = c.style === 'pickups' ? 0 : c.wlen * 1.15;   // weapons must not reach a neighbour at spawn
+    const sp = spawnRing(n, this.cx, this.cy, spawnBoundary(this.R), radii, wl);
     this.balls = [];
     this.bullets = [];
     this.pickups = [];
     this.pickTimer = 1.2;
     this.bounceNote = 0;
     for (let i = 0; i < n; i++) {
-      const a = -Math.PI / 2 + i * TAU / n + 0.15;
-      const rad = this.R * 0.58;
-      const sp = 300 + rnd(-30, 30);
+      const P = sp.pts[i];
       const b = {
         id: i,
-        x: this.cx + Math.cos(a) * rad,
-        y: this.cy + Math.sin(a) * rad,
-        vx: Math.cos(a + Math.PI / 2) * sp,
-        vy: Math.sin(a + Math.PI / 2) * sp,
-        r0: r0, r: r0 * ballScale(i), m: (r0 * ballScale(i)) * (r0 * ballScale(i)),
+        x: P.x,
+        y: P.y,
+        vx: 0, vy: 0,                       // zero at the start: a gentle ramp, never a scatter
+        r0: r0, r: P.r, m: P.r * P.r,
         hue: ballHue(i),
         name: (c.names && c.names[i]) || NAMES[i % NAMES.length],
         hp: c.hp, maxHp: c.hp, alive: true,
-        inv: 0, hitFlash: 0, wgrow: 0,
+        inv: 0.7, hitFlash: 0, wgrow: 0,          // brief grace: nobody loses a ball before the fight settles
         wa: rnd(0, TAU),
         spin: (c.spin * Math.PI / 180) * (i % 2 ? 1 : -1),
-        wdmg: c.dmg * (0.6 + 0.4 * ballScale(i)), wlen: c.wlen * (0.85 + 0.15 * ballScale(i)),
+        wdmg: c.dmg * (0.6 + 0.4 * ballScale(i)), wlen: c.wlen * (0.85 + 0.15 * ballScale(i)) * sp.scale,
         weapon: null, gunCd: rnd(0.4, 1.4),
         parryCd: 0, hitsLeft: 0
       };
@@ -1534,16 +1666,24 @@ const WeaponMode = {
     }
     if (c.style === 'pickups') { this.spawnPickup(); this.spawnPickup(); }
     this.t = 0;
+    checkSpawn(this.balls, this.cx, this.cy, this.R, 'weapon n=' + n);
   },
 
   spawnPickup() {
-    const a = rnd(0, TAU), rad = rnd(40, this.R * 0.72);
     const kind = pick(['blade', 'axe', 'hammer', 'gun']);
-    this.pickups.push({
-      x: this.cx + Math.cos(a) * rad,
-      y: this.cy + Math.sin(a) * rad,
-      kind, rot: rnd(0, TAU), born: this.t
-    });
+    const lim = spawnBoundary(this.R);
+    let px = 0, py = 0;
+    for (let tries = 0; tries < 40; tries++) {
+      const a = rnd(0, TAU), rad = rnd(40, lim * 0.66);
+      px = this.cx + Math.cos(a) * rad;
+      py = this.cy + Math.sin(a) * rad;
+      let clear = true;
+      for (const b of this.balls) {
+        if (Math.hypot(b.x - px, b.y - py) < b.r + 46) { clear = false; break; }
+      }
+      if (clear) break;
+    }
+    this.pickups.push({ x: px, y: py, kind, rot: rnd(0, TAU), born: this.t });
   },
 
   equip(b, kind) {
@@ -1616,7 +1756,7 @@ const WeaponMode = {
       }
       // keep the fight moving: never let a ball crawl
       const sp = Math.hypot(b.vx, b.vy);
-      const floor = 240;
+      const floor = Math.min(240, 100 + this.t * 330);   // gentle first impulse, full pace after ~0.4s
       if (sp < floor && sp > 0.001) {
         b.vx *= floor / sp; b.vy *= floor / sp;
       }
@@ -1799,14 +1939,16 @@ const FlagMode = {
     this.cx = W / 2; this.cy = H / 2 + 40; this.R = 312;
     const n = clamp(this.c.n | 0, 2, 8);
     const r0 = n <= 3 ? 54 : n <= 5 ? 44 : 36;
+    const radii = [];
+    for (let i = 0; i < n; i++) radii.push(r0 * ballScale(i));
+    const sp = spawnRing(n, this.cx, this.cy, spawnBoundary(this.R), radii, 0);
     this.balls = [];
     for (let i = 0; i < n; i++) {
-      const a = -Math.PI / 2 + i * TAU / n;
-      const rad = this.R * 0.55;
+      const P = sp.pts[i];
       const b = {
-        id: i, x: this.cx + Math.cos(a) * rad, y: this.cy + Math.sin(a) * rad,
-        vx: Math.cos(a + Math.PI / 2) * 235, vy: Math.sin(a + Math.PI / 2) * 235,
-        r0: r0, r: r0 * ballScale(i), m: (r0 * ballScale(i)) * (r0 * ballScale(i)), hue: ballHue(i),
+        id: i, x: P.x, y: P.y,
+        vx: Math.cos(P.a + Math.PI / 2) * 120, vy: Math.sin(P.a + Math.PI / 2) * 120,
+        r0: r0, r: P.r, m: P.r * P.r, hue: ballHue(i),
         name: (this.c.names && this.c.names[i]) || NAMES[i % NAMES.length],
         alive: true, hitFlash: 0, strings: []
       };
@@ -1814,6 +1956,7 @@ const FlagMode = {
       this.balls.push(b);
     }
     this.t = 0;
+    checkSpawn(this.balls, this.cx, this.cy, this.R, 'flag n=' + n);
   },
 
   buildStrings(b) {
@@ -1971,7 +2114,7 @@ const EscapeMode = {
       r.rot += r.spin * dt * (1 + high * 1.7);
       r.gapW = this.gapNow;
       if (mus && AUDIO.beat > 0.85) {
-        r.gap += (Math.random() - 0.5) * 0.5 * dt * 6;
+        r.gap += (RND() - 0.5) * 0.5 * dt * 6;
       }
     }
     b.x += b.vx * dt; b.y += b.vy * dt;
@@ -2529,7 +2672,7 @@ const AccumulateMode = {
           // a bounce makes a twin almost every time while the crowd is small,
           // then the chance tapers off as it fills
           const p = 0.32 + 0.25 * (1 - list.length / this.cap);
-          if (Math.random() < p) {
+          if (RND() < p) {
             const twins = list.length < 12 ? 2 : 1;
             for (let k = 0; k < twins && list.length < this.cap; k++) {
               const aa = Math.atan2(ny, nx) + rnd(-1.1, 1.1);
@@ -2955,7 +3098,11 @@ if (Array.isArray(STORE.vals)) STORE.vals.forEach((v, i) => { if (v != null) BAL
 if (Array.isArray(STORE.sizes)) STORE.sizes.forEach((v, i) => { if (v != null) BALLSIZE[i] = v; });
 if (Array.isArray(STORE.tex)) STORE.tex.forEach((v, i) => { if (v) BALLTEX[i] = v; });
 if (Array.isArray(STORE.texs)) STORE.texs.forEach((v, i) => { if (v != null) BALLTEXS[i] = v; });
-if (STORE.ovr) Object.assign(OVR, STORE.ovr);
+if (Array.isArray(STORE.texts) && STORE.texts.length) {
+  TEXTS.length = 0;
+  STORE.texts.forEach(t => { const L = newTextLine(); Object.assign(L, t); TEXTS.push(L); });
+  OVR = TEXTS[0];
+} else if (STORE.ovr) Object.assign(OVR, STORE.ovr);
 if (STORE.arena) Object.assign(ARENA, STORE.arena);
 const MODE_BG = {
   weapon: 'ember', flag: 'dusk', escape: 'void',
@@ -2973,7 +3120,7 @@ function cfgFor(key) {
 const el = id => document.getElementById(id);
 const home = el('home'), panel = el('panel'), topbar = el('topbar');
 const btnRec = el('btnRec'), btnModes = el('btnModes'), btnSet = el('btnSet'),
-  btnRand = el('btnRand'), again = el('again'), recBadge = el('recBadge');
+  btnRand = el('btnRand'), recBadge = el('recBadge');
 
 /* ---------------- home grid ---------------- */
 function paintMini(kind, c) {
@@ -3114,8 +3261,27 @@ function rowChips(label, key, opts, val) {
     </div></div>`;
 }
 function saveOvr() {
-  STORE.ovr = { text: OVR.text, pos: OVR.pos, bold: OVR.bold, italic: OVR.italic, size: OVR.size, colour: OVR.colour, x: OVR.x, y: OVR.y, runs: OVR.runs };
+  STORE.texts = TEXTS.map(L => ({ text: L.text, pos: L.pos, bold: L.bold, italic: L.italic,
+    size: L.size, colour: L.colour, x: L.x, y: L.y, runs: L.runs }));
+  STORE.ovr = STORE.texts[0];
   saveStore();
+}
+function seedRow() {
+  const hist = (STORE.seeds || []).filter(Boolean).slice(0, 4);
+  const nm = k => (MODES[k] ? MODES[k].title.split(' ')[0] : k);
+  return `<div class="row"><label>Match seed<b id="seedNow">${S.seed || '-'}</b></label>
+    <div class="chips" style="margin-bottom:7px">
+      <div class="chip" id="btnReplay">&#8635; Replay this match</div>
+      <div class="chip" id="btnSeedCopy">Copy seed</div>
+    </div>
+    <div style="display:flex;gap:6px;align-items:center">
+      <input type="text" id="seedIn" inputmode="numeric" placeholder="type a seed" value="" style="flex:1">
+      <div class="chip" id="btnSeedGo">Run</div>
+    </div>
+    ${hist.length ? `<div style="font-size:10px;color:var(--dim);margin:9px 0 5px">Recent matches</div>
+      <div class="chips">${hist.map((e, i) => `<div class="chip" data-hist="${i}" title="Replay this match">${nm(e.m)} &middot; ${e.s}</div>`).join('')}</div>` : ''}
+    <div style="font-size:10.5px;color:var(--dim);margin-top:8px;line-height:1.45">Same seed and same settings give the same match, so you can record it again.</div>
+  </div>`;
 }
 function rowToggle(label, key, val) {
   return `<div class="tog ${val ? 'on' : ''}" data-tog="${key}"><span>${label}</span><span class="sw"></span></div>`;
@@ -3251,7 +3417,12 @@ function buildPanel() {
     }
     html += `</div><div class="chips" style="margin-top:7px"><div class="chip" id="btnRandCol">Randomize colours</div></div></div>`;
   }
-  html += `<div class="row"><label>Text on frame<b>${OVR.text ? 'on' : 'off'}</b></label>
+  html += `<div class="row"><label>Text on frame<b>${TEXTS.filter(l => l.text).length} line${TEXTS.filter(l => l.text).length === 1 ? '' : 's'}</b></label>
+    <div class="chips" style="margin-bottom:7px">
+      ${TEXTS.map((L, i) => `<div class="chip ${L === OVR ? 'on' : ''}" data-line="${i}" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${(L.text || 'empty').slice(0, 14)}</div>
+        ${TEXTS.length > 1 ? `<div data-linedel="${i}" title="Delete this line" style="cursor:pointer;color:var(--dim);padding:0 2px">×</div>` : ''}`).join('')}
+    </div>
+    <div class="chips" style="margin-bottom:7px"><div class="chip" id="btnAddText">+ Add text</div></div>
     <input type="text" id="ovrText" maxlength="42" placeholder="leave empty for no text"
       value="${(OVR.text || '').replace(/"/g, '&quot;')}">
     <div class="chips" style="margin-top:7px">
@@ -3265,6 +3436,8 @@ function buildPanel() {
     <input type="range" id="ovrSize" min="0.6" max="1.6" step="0.1" value="${OVR.size || 1}"
       style="width:100%;margin-top:9px">
     <div style="font-size:10px;color:var(--dim);margin-top:4px">Size ${(OVR.size || 1).toFixed(1)}x</div></div>`;
+  html += seedRow();
+  html += rowToggle('3-2-1 countdown', 'countdown', S.opts.countdown !== false);
   html += rowToggle('Faces on balls', 'faces', S.opts.faces !== false);
   html += rowToggle('Photo on balls', 'photoBalls', S.opts.photoBalls);
   html += rowToggle('Damage numbers', 'dmgNums', S.opts.dmgNums);
@@ -3308,7 +3481,10 @@ function buildPanel() {
   if (af) af.onchange = () => {
     const f = af.files && af.files[0];
     if (!f) return;
-    audioLoad(f, () => { buildPanel(); restart(); });
+    audioLoad(f, () => {
+      buildPanel();
+      if (usesMusic(S.modeKey) && AUDIO.ready) { try { AUDIO.el.currentTime = 0; } catch (e) {} audioPlay(); }
+    });
   };
   if (bas) bas.onclick = () => { audioStop(); buildPanel(); };
   const bp = el('btnPhoto'), bpc = el('btnPhotoClear'), pf = el('phFile');
@@ -3317,23 +3493,33 @@ function buildPanel() {
     const f = pf.files && pf.files[0];
     if (!f) return;
     photoLoad(f, () => {
+      const keep = panel ? panel.scrollTop : 0;
       if (S.modeKey === 'drawer') {
         STORE.drawer = Object.assign(cfgFor('drawer'), { family: 'photo', sym: 1 });
+        // pick the picture up in the match that is already running
+        if (S.mode && S.running && S.mode.fam !== undefined) {
+          S.mode.fam = 'photo'; S.mode.P = {}; S.mode.lastIdx = 0;
+        }
       } else {
         S.opts.photoBalls = true;
         STORE.opts = Object.assign({}, S.opts);
       }
       saveStore();
       buildPanel();
-      restart();
+      if (panel) panel.scrollTop = keep;
     });
   };
   if (bpc) bpc.onclick = () => {
-    PHOTO.ready = false; PHOTO.img = null; PHOTO.name = ''; PHOTO.chain = [];
+    const keep = panel ? panel.scrollTop : 0;
+    PHOTO.ready = false; PHOTO.img = null; PHOTO.name = ''; PHOTO.chain = []; PHOTO.dots = [];
     BALLPHOTO.length = 0;
     S.opts.photoBalls = false;
     STORE.opts = Object.assign({}, S.opts);
-    saveStore(); buildPanel(); restart();
+    if (S.mode && S.running && S.mode.fam === 'photo') {
+      S.mode.fam = 'spiral'; S.mode.P = { turns: 5, wob: 0.1, wobF: 3 }; S.mode.lastIdx = 0;
+    }
+    saveStore(); buildPanel();
+    if (panel) panel.scrollTop = keep;
   };
   const bgp = el('btnBgPhoto'), bgf = el('bgFile'), bgc = el('btnBgPhotoClear');
   if (bgp) bgp.onclick = () => bgf.click();
@@ -3342,14 +3528,42 @@ function buildPanel() {
     if (!f) return;
     bgPhotoLoad(f, () => {
       STORE[key] = Object.assign(cfgFor(key), STORE[key] || {}, { bg: 'photo' });
-      saveStore(); buildPanel(); restart();
+      saveStore();
+      S.bgId = resolveBg('photo');
+      buildPanel();
     });
   };
   if (bgc) bgc.onclick = () => {
     BGPHOTO.img = null; BGPHOTO.ready = false; BGPHOTO.name = '';
     STORE[key] = Object.assign(cfgFor(key), STORE[key] || {}, { bg: 'glow' });
-    saveStore(); buildPanel(); restart();
+    saveStore();
+    S.bgId = resolveBg('glow');
+    buildPanel();
   };
+  const brp = el('btnReplay');
+  if (brp) brp.onclick = () => replayLast();
+  const bsc = el('btnSeedCopy');
+  if (bsc) bsc.onclick = () => {
+    const v = String(S.seed || '');
+    try { navigator.clipboard.writeText(v); setStat('seed ' + v + ' copied'); }
+    catch (e) { setStat('seed ' + v); }
+  };
+  const bsg = el('btnSeedGo');
+  if (bsg) bsg.onclick = () => {
+    const f = el('seedIn');
+    const v = parseInt(f ? f.value : '', 10);
+    if (!isFinite(v)) { setStat('type a seed number'); return; }
+    S.replaying = true;
+    startRun(v);
+    S.replaying = false;
+    buildPanel();
+  };
+  panel.querySelectorAll('[data-hist]').forEach(ch => {
+    ch.onclick = () => {
+      const e = (STORE.seeds || [])[Number(ch.dataset.hist)];
+      if (e) applySnapshot(e);
+    };
+  });
   panel.querySelectorAll('[data-tog]').forEach(t => {
     t.onclick = () => {
       const k = t.dataset.tog;
@@ -3357,6 +3571,7 @@ function buildPanel() {
       else if (k === 'photoBalls') S.opts.photoBalls = !S.opts.photoBalls;
       else if (k === 'sound') { S.opts.sound = !S.opts.sound; Snd.on = S.opts.sound; }
       else if (k === 'faces') S.opts.faces = S.opts.faces === false;
+      else if (k === 'countdown') S.opts.countdown = S.opts.countdown === false;
       STORE.opts = Object.assign({}, S.opts);
       saveStore();
       buildPanel();
@@ -3493,6 +3708,28 @@ function buildPanel() {
     STORE.colours = BALLHUE.map(h => (h == null ? null : Math.round(h)));
     saveStore(); buildPanel(); applyBallLook();
   };
+  panel.querySelectorAll('[data-line]').forEach(ch => {
+    ch.onclick = () => { OVR = TEXTS[Number(ch.dataset.line)] || TEXTS[0]; buildPanel(); };
+  });
+  panel.querySelectorAll('[data-linedel]').forEach(ch => {
+    ch.onclick = (ev) => {
+      ev.stopPropagation();
+      const i = Number(ch.dataset.linedel);
+      const wasActive = TEXTS[i] === OVR;
+      TEXTS.splice(i, 1);
+      if (!TEXTS.length) TEXTS.push(newTextLine());
+      if (wasActive) OVR = TEXTS[Math.min(i, TEXTS.length - 1)];
+      saveOvr(); buildPanel();
+    };
+  });
+  const bat = el('btnAddText');
+  if (bat) bat.onclick = () => {
+    const L = newTextLine();
+    L.y = 0.5; L.pos = 'top';
+    TEXTS.push(L);
+    OVR = L;
+    saveOvr(); buildPanel();
+  };
   const ot = el('ovrText');
   if (ot) {
     ot.oninput = () => { OVR.text = ot.value.slice(0, 42); saveOvr(); };
@@ -3580,11 +3817,15 @@ function openMode(key) {
 
 function usesMusic(key) { return key === 'escape' || key === 'rhythmic'; }
 
-function startRun() {
+function startRun(seedArg) {
   const cfg = cfgFor(S.modeKey);
+  const seed = seedArg == null ? (1000 + Math.floor(Math.random() * 9000)) : (seedArg | 0);
+  S.seed = seed;
+  S.rng = mulberry32(seed);
   S.bgId = resolveBg(cfg.bg);
   setStat('');
-  S.mode.init(cfg);
+  RNG = S.rng;
+  try { S.mode.init(cfg); } finally { RNG = Math.random; }
   S.running = true;
   S.over = false;
   S.paused = false;
@@ -3596,9 +3837,69 @@ function startRun() {
   S.nums = [];
   S.winner = null;
   S.winT = 0;
+  S.countdown = S.opts.countdown === false ? 0 : 3;
+  S.countSeen = 0;
+  S.goT = 0;
   acc = 0;
   showAgain(false);
   S.runId++;
+  if (!S.replaying) snapshotRun(seed, cfg);
+  S.replaying = false;
+}
+
+/* ---------------- replay: same seed + same starting state = same match ---------------- */
+function runSnapshot(seed, cfg) {
+  return {
+    m: S.modeKey, s: seed,
+    cfg: JSON.parse(JSON.stringify(cfg)),
+    hue: BALLHUE.slice(), sat: BALLSAT.slice(), val: BALLVAL.slice(),
+    size: BALLSIZE.slice(), tex: BALLTEX.slice(), texs: BALLTEXS.slice(),
+    texts: JSON.parse(JSON.stringify(TEXTS.map(L => ({ text: L.text, pos: L.pos, bold: L.bold,
+      italic: L.italic, size: L.size, colour: L.colour, x: L.x, y: L.y, runs: L.runs || [] })))),
+    ovr: Math.max(0, TEXTS.indexOf(OVR)),
+    arena: Object.assign({}, ARENA),
+    fmt: STORE.format || '9:16'
+  };
+}
+function snapshotRun(seed, cfg) {
+  S.snap = runSnapshot(seed, cfg);
+  const hist = (STORE.seeds || []).filter(e => e && !(e.m === S.snap.m && e.s === S.snap.s));
+  hist.unshift(S.snap);
+  STORE.seeds = hist.slice(0, 6);
+  saveStore();
+}
+function applySnapshot(snap) {
+  if (!snap || !MODES[snap.m]) return false;
+  const fill = (dst, src) => { dst.length = 0; (src || []).forEach(v => dst.push(v == null ? null : v)); };
+  fill(BALLHUE, snap.hue); fill(BALLSAT, snap.sat); fill(BALLVAL, snap.val);
+  fill(BALLSIZE, snap.size); fill(BALLTEX, snap.tex); fill(BALLTEXS, snap.texs);
+  TEXTS.length = 0;
+  (snap.texts || []).forEach(t => { const L = newTextLine(); Object.assign(L, t); TEXTS.push(L); });
+  if (!TEXTS.length) TEXTS.push(newTextLine());
+  OVR = TEXTS[clamp(snap.ovr | 0, 0, TEXTS.length - 1)] || TEXTS[0];
+  Object.assign(ARENA, snap.arena || {});
+  if (snap.fmt && (STORE.format || '9:16') !== snap.fmt) {
+    STORE.format = snap.fmt;
+    const m = S.mode; S.mode = null;
+    try { setFormat(snap.fmt); } finally { S.mode = m; }
+  }
+  STORE[snap.m] = JSON.parse(JSON.stringify(snap.cfg || {}));
+  saveOvr(); saveStore();
+  S.modeKey = snap.m;
+  S.mode = MODES[snap.m];
+  home.classList.remove('show');
+  el('modeName').textContent = MODES[snap.m].title;
+  S.replaying = true;
+  startRun(snap.s);
+  S.replaying = false;
+  buildPanel();
+  panel.classList.add('show');
+  setStat('');
+  return true;
+}
+function replayLast() {
+  if (!S.snap) { setStat('run a match first'); return; }
+  applySnapshot(S.snap);
 }
 
 function restart() {
@@ -3613,16 +3914,9 @@ function restart() {
   if (panel) panel.scrollTop = keepScroll;
 }
 
-const AGAIN_LABEL = {
-  weapon: 'Fight again', flag: 'Fight again', drawer: 'Draw again',
-  escape: 'Run again', breaker: 'Break again', accumulate: 'Again',
-  ghost: 'Run again', rhythmic: 'Play again'
-};
-function showAgain(v) {
-  again.textContent = AGAIN_LABEL[S.modeKey] || 'Again';
-  again.classList.toggle('show', !!v);
-}
-again.onclick = () => { restart(); };
+/* nothing is drawn over the play area at the end of a match any more: the
+   winner shows in the top bar, Start / Replay live in the toolbar. */
+function showAgain(v) {}
 
 /* ---------------- recording ---------------- */
 let rec = null, recChunks = [], recT0 = 0, recTick = null, recCv = null;
@@ -3715,25 +4009,32 @@ function canvasPos(e) {
   const r = cv.getBoundingClientRect();
   return { x: (e.clientX - r.left) * (cv.width / r.width), y: (e.clientY - r.top) * (cv.height / r.height) };
 }
-function overText(p) {
-  const b = OVR.box;
-  if (!OVR.text || !b) return false;
-  return p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h;
+function textAt(p) {
+  for (let i = TEXTS.length - 1; i >= 0; i--) {
+    const L = TEXTS[i], b = L.box;
+    if (!L.text || !b) continue;
+    if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) return L;
+  }
+  return null;
 }
+function overText(p) { return !!textAt(p); }
 cv.addEventListener('pointerdown', e => {
   const p = canvasPos(e);
-  if (!overText(p)) return;
-  const b = OVR.box;
+  const hit = textAt(p);
+  if (!hit) return;
+  OVR = hit;                     // dragging a line also selects it
+  const b = hit.box;
   e.preventDefault();
-  textDrag = { dx: p.x - (b.x + b.w / 2), dy: p.y - (b.y + b.h / 2) };
+  textDrag = { line: hit, dx: p.x - (b.x + b.w / 2), dy: p.y - (b.y + b.h / 2) };
   cv.style.cursor = 'grabbing';
   try { cv.setPointerCapture(e.pointerId); } catch (err) {}
 });
 cv.addEventListener('pointermove', e => {
   const p = canvasPos(e);
   if (textDrag) {
-    OVR.x = clamp((p.x - textDrag.dx) / W, 0.02, 0.98);
-    OVR.y = clamp((p.y - textDrag.dy) / H, 0.02, 0.98);
+    const L = textDrag.line;
+    L.x = clamp((p.x - textDrag.dx) / W, 0.02, 0.98);
+    L.y = clamp((p.y - textDrag.dy) / H, 0.02, 0.98);
     return;
   }
   cv.style.cursor = overText(p) ? 'grab' : 'default';
@@ -3863,9 +4164,11 @@ function resetAll() {
   PHOTO.dots = []; PHOTO.chain = []; PHOTO.segs = [];
   BGPHOTO.img = null; BGPHOTO.ready = false; BGPHOTO.name = '';
   audioStop(); audioClear();
-  Object.assign(OVR, { text: '', pos: 'top', bold: true, italic: false, size: 1, colour: '#ffffff', x: null, y: null, box: null, runs: [] });
+  TEXTS.length = 0;
+  OVR = newTextLine();
+  TEXTS.push(OVR);
   Object.assign(ARENA, { shape: 'circle', sides: 6, hue: null, tex: 'none' });
-  S.opts = { sound: true, dmgNums: false, photoBalls: false, faces: true };
+  S.opts = { sound: true, dmgNums: false, photoBalls: false, faces: true, countdown: true };
   Snd.on = true;
   S.userSpeed = 1; speedSel.value = '1';
   S.paused = false; syncPause();
@@ -3903,6 +4206,13 @@ btnRand.onclick = () => {
   saveStore();
   restart();
   buildPanel();
+};
+const btnReplayTop = el('btnReplayTop');
+if (btnReplayTop) btnReplayTop.onclick = () => replayLast();
+const btnStart = el('btnStart');
+if (btnStart) btnStart.onclick = () => {
+  if (!S.mode) { home.classList.add('show'); buildHome(); return; }
+  restart();
 };
 function closePanel() { panel.classList.remove('show'); }
 
