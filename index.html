@@ -195,6 +195,81 @@ const hsl = (h, s, l, a) =>
 
 const HUES  = [196, 348, 48, 142, 272, 22, 168, 312];
 const BALLPHOTO = [];   // one optional picture per fighter, picked by the user
+const BALLHUE = [];     // one optional colour per fighter, picked by the user
+const BALLSIZE = [];    // one optional size per fighter (0.6 = small, 1.8 = big)
+const OVR = { text: '', pos: 'top', bold: true, italic: false, size: 1, colour: '#ffffff' };   // the user's own words on the frame
+const ARENA = { shape: 'circle', sides: 6, hue: null };   // arena shape + boundary colour
+
+function arenaSides() {
+  if (ARENA.shape === 'square') return 4;
+  if (ARENA.shape === 'polygon') return clamp(ARENA.sides | 0, 3, 12);
+  return 0;
+}
+function arenaInradius(R, n) { return R * Math.cos(Math.PI / n); }
+function arenaPath(cx, cy, R) {
+  const n = arenaSides();
+  ctx.beginPath();
+  if (!n) { ctx.arc(cx, cy, R, 0, TAU); return; }
+  const inr = arenaInradius(R, n), rc = inr / Math.cos(Math.PI / n);
+  for (let i = 0; i <= n; i++) {
+    const a = -Math.PI / 2 + Math.PI / n + i * TAU / n;
+    const x = cx + Math.cos(a) * rc, y = cy + Math.sin(a) * rc;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+}
+function bounceArena(b, cx, cy, R, e, onBounce) {
+  const n = arenaSides();
+  if (!n) return bounceCircle(b, cx, cy, R, e, onBounce);
+  const inr = arenaInradius(R, n);
+  let hit = false;
+  for (let i = 0; i < n; i++) {
+    const a = -Math.PI / 2 + i * TAU / n;
+    const ox = Math.cos(a), oy = Math.sin(a);
+    const dist = (b.x - cx) * ox + (b.y - cy) * oy;
+    if (dist + b.r > inr) {
+      const pen = dist + b.r - inr;
+      b.x -= ox * pen; b.y -= oy * pen;
+      const vn = b.vx * ox + b.vy * oy;
+      if (vn > 0) {
+        b.vx -= (1 + (e == null ? 1 : e)) * vn * ox;
+        b.vy -= (1 + (e == null ? 1 : e)) * vn * oy;
+        if (onBounce) onBounce(b, ox, oy, vn);
+        hit = true;
+      }
+    }
+  }
+  return hit;
+}
+
+function hexToHue(hex) {
+  const n = parseInt(String(hex).replace('#', ''), 16);
+  const r = ((n >> 16) & 255) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+  if (mx === mn) return 0;
+  let h;
+  if (mx === r) h = ((g - b) / (mx - mn)) % 6;
+  else if (mx === g) h = (b - r) / (mx - mn) + 2;
+  else h = (r - g) / (mx - mn) + 4;
+  h *= 60;
+  return h < 0 ? h + 360 : h;
+}
+function hueToHex(h, sat, light) {
+  const s = sat == null ? 0.95 : sat, l = light == null ? 0.58 : light;
+  const a = s * Math.min(l, 1 - l);
+  const f = n => {
+    const k = (n + h / 30) % 12;
+    const c = l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+    return Math.round(255 * c).toString(16).padStart(2, '0');
+  };
+  return '#' + f(0) + f(8) + f(4);
+}
+function ballHue(i) {
+  return BALLHUE[i] != null ? BALLHUE[i] : HUES[i % HUES.length];
+}
+function ballScale(i) {
+  return BALLSIZE[i] != null ? BALLSIZE[i] : 1;
+}
 const NAMES = ['BLAZE', 'NOVA', 'FROST', 'VENOM', 'BOLT', 'ONYX', 'SOLAR', 'ECHO'];
 
 /* ------------------------------------------------------------
@@ -282,7 +357,7 @@ const S = {
   winnerHue: 196,
   winT: 0,
   recording: false,
-  opts: { sound: true, dmgNums: false, photoBalls: false }
+  opts: { sound: true, dmgNums: false, photoBalls: false, faces: true }
 };
 
 /* run-scoped timer: never fires into a restarted run */
@@ -544,6 +619,7 @@ function setStat(t) {
 }
 
 function drawArena(cx, cy, R, hue, alpha) {
+  if (ARENA.hue != null) hue = ARENA.hue;
   ctx.save();
   ctx.globalAlpha = alpha == null ? 1 : alpha;
   const g = ctx.createRadialGradient(cx, cy, R * 0.15, cx, cy, R);
@@ -551,16 +627,17 @@ function drawArena(cx, cy, R, hue, alpha) {
   g.addColorStop(0.8, 'rgba(255,255,255,.012)');
   g.addColorStop(1, 'rgba(0,0,0,.28)');
   ctx.fillStyle = g;
-  ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.fill();
+  arenaPath(cx, cy, R); ctx.fill();
 
   ctx.strokeStyle = hsl(hue, 90, 62, 0.16);
   ctx.lineWidth = 22;
-  ctx.beginPath(); ctx.arc(cx, cy, R - 6, 0, TAU); ctx.stroke();
+  ctx.lineJoin = 'round';
+  arenaPath(cx, cy, R - 6); ctx.stroke();
 
   ctx.strokeStyle = hsl(hue, 95, 68, 0.9);
   ctx.lineWidth = 2.5;
   ctx.shadowColor = hsl(hue, 100, 60); ctx.shadowBlur = 18;
-  ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.stroke();
+  arenaPath(cx, cy, R); ctx.stroke();
   ctx.restore();
 }
 
@@ -631,17 +708,87 @@ function drawBall(b, opt) {
   ctx.lineWidth = Math.max(1.4, b.r * 0.055);
   ctx.beginPath(); ctx.arc(b.x, b.y, b.r * 0.94, 0, TAU); ctx.stroke();
 
+  // face: one clear expression per ball, reacting to the fight
+  const skin = BALLPHOTO[b.id] || (S.opts.photoBalls && PHOTO.ready ? PHOTO : null);
+  if (S.opts.faces !== false && !(skin && skin.img)) drawFace(b, o.hp !== false && b.hp != null);
+
   // HP number inside the ball
   if (o.hp !== false && b.hp != null && b.alive !== false) {
     const v = Math.max(0, Math.ceil(b.hp));
-    const size = Math.round(b.r * (String(v).length > 2 ? 0.62 : 0.78));
+    const size = Math.round(b.r * (String(v).length > 2 ? 0.36 : 0.44));
     ctx.font = `900 ${size}px "Segoe UI",system-ui,sans-serif`;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.lineWidth = Math.max(3, b.r * 0.1);
     ctx.strokeStyle = 'rgba(0,0,0,.55)';
     ctx.strokeText(v, b.x, b.y + size * 0.04);
     ctx.fillStyle = '#fff';
-    ctx.fillText(v, b.x, b.y + size * 0.04);
+    ctx.fillText(v, b.x, b.y + b.r * 0.63);
+  }
+  ctx.restore();
+}
+
+/* a small readable face on the ball: normal, hit, low health, out */
+function drawFace(b, hpShown) {
+  const r = b.r;
+  const hp = b.maxHp ? clamp(b.hp / b.maxHp, 0, 1) : 1;
+  const hit = (b.hitFlash || 0) > 0.12;
+  const low = hp < 0.3;
+  const out = b.alive === false;
+  const cy = b.y + (hpShown ? -r * 0.24 : r * 0.02);
+  const ex = r * 0.34, ey = r * 0.10;
+  const ew = r * 0.17, eh = r * 0.21;
+  ctx.save();
+  ctx.lineCap = 'round';
+  if (out || hit) {
+    // squeezed eyes: two small angled strokes
+    ctx.strokeStyle = '#10131c';
+    ctx.lineWidth = Math.max(2, r * 0.075);
+    for (const sx of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(b.x + sx * ex - ew * 0.8, cy - ey * 0.6);
+      ctx.lineTo(b.x + sx * ex + ew * 0.8, cy + ey * 0.9);
+      ctx.moveTo(b.x + sx * ex + ew * 0.8, cy - ey * 0.6);
+      ctx.lineTo(b.x + sx * ex - ew * 0.8, cy + ey * 0.9);
+      ctx.stroke();
+    }
+  } else {
+    ctx.fillStyle = '#ffffff';
+    for (const sx of [-1, 1]) {
+      ctx.beginPath();
+      ctx.ellipse(b.x + sx * ex, cy - ey * 0.2, ew, eh, 0, 0, TAU);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#10131c';
+    for (const sx of [-1, 1]) {
+      ctx.beginPath();
+      ctx.arc(b.x + sx * ex + (low ? sx * ew * 0.25 : 0), cy - ey * 0.1, r * 0.075, 0, TAU);
+      ctx.fill();
+    }
+    if (low) {
+      // worried brows
+      ctx.strokeStyle = '#10131c';
+      ctx.lineWidth = Math.max(1.6, r * 0.06);
+      for (const sx of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(b.x + sx * ex - ew, cy - ey * 1.5);
+        ctx.lineTo(b.x + sx * ex + ew, cy - ey * 1.9);
+        ctx.stroke();
+      }
+    }
+  }
+  // mouth
+  ctx.strokeStyle = '#10131c';
+  ctx.lineWidth = Math.max(1.8, r * 0.07);
+  const my = cy + (hpShown ? r * 0.30 : r * 0.36);
+  if (hit) {
+    ctx.fillStyle = '#10131c';
+    ctx.beginPath(); ctx.ellipse(b.x, my, r * 0.16, r * 0.13, 0, 0, TAU); ctx.fill();
+  } else if (low) {
+    ctx.beginPath(); ctx.moveTo(b.x - r * 0.18, my); ctx.lineTo(b.x + r * 0.18, my); ctx.stroke();
+  } else {
+    ctx.beginPath();
+    ctx.arc(b.x, my - r * 0.08, r * 0.2, 0.25 * Math.PI, 0.75 * Math.PI);
+    ctx.stroke();
   }
   ctx.restore();
 }
@@ -855,8 +1002,33 @@ function frame(now) {
   ctx.restore();
 
   if (S.over && !(S.mode && S.mode.noOverlay)) drawWinOverlay();
+  drawOverlayText();
   if (window.__recSink) window.__recSink();
   requestAnimationFrame(frame);
+}
+
+/* the user's own line of text, on the frame so it records */
+function drawOverlayText() {
+  const t = (OVR.text || '').trim();
+  if (!t) return;
+  const size = Math.round(W * 0.055 * (OVR.size || 1));
+  const y = OVR.pos === 'bottom' ? H - size * 1.9 : size * 2.1;
+  ctx.save();
+  ctx.font = (OVR.italic ? 'italic ' : '') + (OVR.bold === false ? '500 ' : '800 ')
+    + size + 'px "Segoe UI",system-ui,sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const w = ctx.measureText(t).width;
+  // soft dark pill so it reads on any background
+  ctx.fillStyle = 'rgba(6,8,14,.42)';
+  roundRect(W / 2 - w / 2 - size * 0.5, y - size * 0.78, w + size, size * 1.56, size * 0.78);
+  ctx.fill();
+  ctx.lineWidth = Math.max(3, size * 0.14);
+  ctx.strokeStyle = 'rgba(4,6,12,.85)';
+  ctx.strokeText(t, W / 2, y);
+  ctx.fillStyle = OVR.colour || '#ffffff';
+  ctx.fillText(t, W / 2, y);
+  ctx.restore();
 }
 
 /* 9:16 (Shorts) by default, 16:9 on request */
@@ -1199,14 +1371,14 @@ const WeaponMode = {
         y: this.cy + Math.sin(a) * rad,
         vx: Math.cos(a + Math.PI / 2) * sp,
         vy: Math.sin(a + Math.PI / 2) * sp,
-        r: r0, m: r0 * r0,
-        hue: HUES[i % HUES.length],
+        r: r0 * ballScale(i), m: (r0 * ballScale(i)) * (r0 * ballScale(i)),
+        hue: ballHue(i),
         name: (c.names && c.names[i]) || NAMES[i % NAMES.length],
         hp: c.hp, maxHp: c.hp, alive: true,
         inv: 0, hitFlash: 0, wgrow: 0,
         wa: rnd(0, TAU),
         spin: (c.spin * Math.PI / 180) * (i % 2 ? 1 : -1),
-        wdmg: c.dmg, wlen: c.wlen,
+        wdmg: c.dmg * (0.6 + 0.4 * ballScale(i)), wlen: c.wlen * (0.85 + 0.15 * ballScale(i)),
         weapon: null, gunCd: rnd(0.4, 1.4),
         parryCd: 0, hitsLeft: 0
       };
@@ -1304,7 +1476,7 @@ const WeaponMode = {
         b.vx *= floor / sp; b.vy *= floor / sp;
       }
 
-      bounceCircle(b, this.cx, this.cy, this.R, 1, (bb, nx, ny, vn) => {
+      bounceArena(b, this.cx, this.cy, this.R, 1, (bb, nx, ny, vn) => {
         if (vn > 260) {
           spark(bb.x - nx * bb.r, bb.y - ny * bb.r, bb.hue, 3, 160);
           Snd.note(this.bounceNote++ % 8, 0.07, 'sine', 0.14);
@@ -1489,7 +1661,7 @@ const FlagMode = {
       const b = {
         id: i, x: this.cx + Math.cos(a) * rad, y: this.cy + Math.sin(a) * rad,
         vx: Math.cos(a + Math.PI / 2) * 235, vy: Math.sin(a + Math.PI / 2) * 235,
-        r: r0, m: r0 * r0, hue: HUES[i % HUES.length],
+        r: r0 * ballScale(i), m: (r0 * ballScale(i)) * (r0 * ballScale(i)), hue: ballHue(i),
         name: (this.c.names && this.c.names[i]) || NAMES[i % NAMES.length],
         alive: true, hitFlash: 0, strings: []
       };
@@ -1521,7 +1693,7 @@ const FlagMode = {
         const want = Math.max(225, sp * (1 + dt * 0.04));
         b.vx *= want / sp; b.vy *= want / sp;
       }
-      bounceCircle(b, this.cx, this.cy, this.R, 1, (bb) => {
+      bounceArena(b, this.cx, this.cy, this.R, 1, (bb) => {
         spark(bb.x + rnd(-8, 8), bb.y + rnd(-8, 8), bb.hue, 3, 150);
         Snd.note(this.noteI = ((this.noteI | 0) + 1) % 8, 0.06, 'sine', 0.13);
         // every wall bounce pins one more string back on (as the reference does)
@@ -2091,7 +2263,7 @@ const BreakerMode = {
     }
     for (const b of this.balls) {
       b.x += b.vx * dt; b.y += b.vy * dt;
-      bounceCircle(b, this.cx, this.cy, this.R, 1, (bb, nx, ny, vn) => {
+      bounceArena(b, this.cx, this.cy, this.R, 1, (bb, nx, ny, vn) => {
         if (vn > 200) spark(bb.x - nx * bb.r, bb.y - ny * bb.r, 190, 3, 150);
       });
       const sp = Math.hypot(b.vx, b.vy);
@@ -2192,28 +2364,26 @@ const AccumulateMode = {
     for (let i = 0; i < list.length; i++) {
       const b = list[i];
       b.x += b.vx * dt; b.y += b.vy * dt;
-      const dx = b.x - this.cx, dy = b.y - this.cy;
-      const d = Math.hypot(dx, dy);
-      if (d + b.r > this.R) {
-        const nx = dx / (d || 1), ny = dy / (d || 1);
-        b.x = this.cx + nx * (this.R - b.r);
-        b.y = this.cy + ny * (this.R - b.r);
-        const vn = b.vx * nx + b.vy * ny;
-        if (vn > 0) { b.vx -= 2 * vn * nx; b.vy -= 2 * vn * ny; }
+      bounceArena(b, this.cx, this.cy, this.R, 1, (bb, nx, ny, vn) => {
         if (list.length < this.cap) {
-          const p = Math.max(0.05, 0.30 * (1 - list.length / this.cap));
+          // a bounce makes a twin almost every time while the crowd is small,
+          // then the chance tapers off as it fills
+          const p = 0.32 + 0.25 * (1 - list.length / this.cap);
           if (Math.random() < p) {
-            const aa = Math.atan2(ny, nx) + rnd(-0.9, 0.9);
-            const sp = Math.max(300, Math.hypot(b.vx, b.vy));
-            list.push({
-              x: b.x, y: b.y,
-              vx: Math.cos(aa) * sp, vy: Math.sin(aa) * sp,
-              r: 15, hue: (22 + list.length * 1.7) % 360
-            });
-            if (this.noteI++ % 4 === 0) Snd.note(this.noteI % 12, 0.07, 'triangle', 0.14);
+            const twins = list.length < 12 ? 2 : 1;
+            for (let k = 0; k < twins && list.length < this.cap; k++) {
+              const aa = Math.atan2(ny, nx) + rnd(-1.1, 1.1);
+              const sp = Math.max(300, Math.hypot(b.vx, b.vy)) * rnd(0.9, 1.1);
+              list.push({
+                x: b.x + rnd(-4, 4), y: b.y + rnd(-4, 4),
+                vx: Math.cos(aa) * sp, vy: Math.sin(aa) * sp,
+                r: 15, hue: (22 + list.length * 1.7) % 360
+              });
+            }
+            if (this.noteI++ % 3 === 0) Snd.note(this.noteI % 12, 0.07, 'triangle', 0.14);
           }
         }
-      }
+      });
       const sp2 = Math.hypot(b.vx, b.vy);
       if (sp2 < 300 && sp2 > 0.01) { b.vx *= 320 / sp2; b.vy *= 320 / sp2; }
     }
@@ -2264,7 +2434,7 @@ const GhostMode = {
 
   init(cfg) {
     this.c = Object.assign({}, this.defaults, cfg || {});
-    this.cx = W / 2; this.cy = H / 2 + 20; this.R = 300;
+    this.cx = W / 2; this.cy = H / 2 + 20; this.R = 330;
     this.sides = clamp(this.c.sides | 0, 6, 10);
     this.rot = rnd(0, TAU);
     this.inr = this.R * Math.cos(Math.PI / this.sides);
@@ -2284,7 +2454,7 @@ const GhostMode = {
       const b = rnd(0, TAU), rr = rnd(80, this.R * 0.62);
       this.haz.push({
         x: this.cx + Math.cos(b) * rr, y: this.cy + Math.sin(b) * rr,
-        vx: rnd(-210, 210), vy: rnd(-210, 210), r: 11, hue: 0, hit: 0
+        vx: rnd(-170, 170), vy: rnd(-170, 170), r: 13, hue: 0, hit: 0
       });
     }
 
@@ -2350,6 +2520,12 @@ const GhostMode = {
 
     // hazards
     for (const h of this.haz) {
+      // drift toward the ball so a hit is never more than a couple of seconds away
+      const hx = b.x - h.x, hy = b.y - h.y, hd = Math.hypot(hx, hy) || 1;
+      h.vx += (hx / hd) * 150 * dt;
+      h.vy += (hy / hd) * 150 * dt;
+      const hs = Math.hypot(h.vx, h.vy);
+      if (hs > 300) { h.vx *= 300 / hs; h.vy *= 300 / hs; }
       h.x += h.vx * dt; h.y += h.vy * dt;
       this.walls(h);
       if (h.hit > 0) h.hit -= dt * 2.5;
@@ -2386,10 +2562,10 @@ const GhostMode = {
         const l = this.lctx;
         l.save();
         l.lineCap = 'round';
-        l.lineWidth = 2.1;
-        l.strokeStyle = 'rgba(190,225,255,.5)';
-        l.shadowColor = 'rgba(150,210,255,.55)';
-        l.shadowBlur = 5;
+        l.lineWidth = 1.3;
+        l.strokeStyle = hsl(190 + Math.sin(this.t * 0.6) * 30, 85, 72, 0.42);
+        l.shadowColor = hsl(196, 100, 66, 0.5);
+        l.shadowBlur = 4;
         l.beginPath();
         l.moveTo(this.lastGhost.x, this.lastGhost.y);
         l.lineTo(this.ghostPos.x, this.ghostPos.y);
@@ -2399,6 +2575,11 @@ const GhostMode = {
       this.lastGhost = { x: this.ghostPos.x, y: this.ghostPos.y };
     }
 
+    if (this.t > this.dur - 1.0) {
+      // clean finish: the ball settles, the web it drew stays on screen
+      b.vx *= 0.93; b.vy *= 0.93;
+      if (Math.hypot(b.vx, b.vy) < 26) { b.vx = 0; b.vy = 0; }
+    }
     if (this.t > this.dur) endMatch('GHOST', 196);
   },
 
@@ -2429,12 +2610,14 @@ const GhostMode = {
       ctx.restore();
     }
 
-    // ghost
+    // ghost: the same ball, one beat behind
     ctx.save();
-    ctx.globalAlpha = 0.5;
-    ctx.strokeStyle = 'rgba(180,225,255,.9)';
-    ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(this.ghostPos.x, this.ghostPos.y, this.ball.r * 0.92, 0, TAU); ctx.stroke();
+    ctx.shadowColor = 'rgba(150,215,255,.9)'; ctx.shadowBlur = 18;
+    ctx.fillStyle = 'rgba(150,215,255,.30)';
+    ctx.beginPath(); ctx.arc(this.ghostPos.x, this.ghostPos.y, this.ball.r * 0.94, 0, TAU); ctx.fill();
+    ctx.strokeStyle = 'rgba(200,235,255,.85)';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
     ctx.restore();
 
     // the live ball
@@ -2463,12 +2646,14 @@ const RhythmicMode = {
   init(cfg) {
     this.c = Object.assign({}, this.defaults, cfg || {});
     this.cx = W / 2; this.cy = H / 2 + 20; this.R = 300;
-    const a = rnd(0, TAU);
+    // clean open: dead centre, random heading and speed, nothing drawn yet
+    const a = rnd(0, TAU), sp0 = rnd(470, 610);
     this.ball = {
-      x: this.cx + Math.cos(a) * 70, y: this.cy + Math.sin(a) * 70,
-      vx: Math.cos(a + 1.4) * 540, vy: Math.sin(a + 1.4) * 540,
+      x: this.cx, y: this.cy,
+      vx: Math.cos(a) * sp0, vy: Math.sin(a) * sp0,
       r: 16, hue: 320
     };
+    this.trailOn = false;
     this.t = 0;
     this.dur = Math.max(6, this.c.dur || 22);
     this.bounces = 0;
@@ -2492,20 +2677,27 @@ const RhythmicMode = {
 
     b.x += b.vx * dt; b.y += b.vy * dt;
 
-    // the trail builds up behind the ball
-    const l = this.lctx;
-    l.save();
-    l.lineCap = 'round';
-    l.lineWidth = Math.max(1.8, b.r * 0.34);
-    l.strokeStyle = hsl(b.hue, 92, 68, 0.55);
-    l.shadowColor = hsl(b.hue, 100, 62, 0.7);
-    l.shadowBlur = 8;
-    l.beginPath();
-    l.moveTo(this.lastPt.x, this.lastPt.y);
-    l.lineTo(b.x, b.y);
-    l.stroke();
-    l.restore();
-    this.lastPt = { x: b.x, y: b.y };
+    // nothing is drawn until the ball has actually travelled away from its start,
+    // so every run opens on a bare ball in the middle of the circle
+    if (!this.trailOn && Math.hypot(b.x - this.cx, b.y - this.cy) > 26) {
+      this.trailOn = true;
+      this.lastPt = { x: b.x, y: b.y };
+    }
+    if (this.trailOn) {
+      const l = this.lctx;
+      l.save();
+      l.lineCap = 'round';
+      l.lineWidth = Math.max(1.8, b.r * 0.34);
+      l.strokeStyle = hsl(b.hue, 92, 68, 0.55);
+      l.shadowColor = hsl(b.hue, 100, 62, 0.7);
+      l.shadowBlur = 8;
+      l.beginPath();
+      l.moveTo(this.lastPt.x, this.lastPt.y);
+      l.lineTo(b.x, b.y);
+      l.stroke();
+      l.restore();
+      this.lastPt = { x: b.x, y: b.y };
+    }
 
     const dx = b.x - this.cx, dy = b.y - this.cy;
     const d = Math.hypot(dx, dy) || 1;
@@ -2581,7 +2773,6 @@ const META = [
   { key: 'drawer', name: 'Drawer Mode', sub: 'permanent strokes, mirrored into patterns' },
   { key: 'breaker', name: 'Breaker Mode', sub: 'smash a spiral of glass' },
   { key: 'accumulate', name: 'Accumulate Mode', sub: 'one ball becomes a crowd' },
-  { key: 'ghost', name: 'Ghost Escape', sub: 'a ghost ball webs the arena' },
   { key: 'rhythmic', name: 'Rhythmic Mode', sub: 'every bounce plays the next note' }
 ];
 
@@ -2598,6 +2789,10 @@ function saveStore() {
   try { localStorage.setItem('ballarena.v1', JSON.stringify(STORE)); } catch (e) {}
 }
 if (STORE.opts) Object.assign(S.opts, STORE.opts);
+if (Array.isArray(STORE.colours)) STORE.colours.forEach((h, i) => { if (h != null) BALLHUE[i] = h; });
+if (Array.isArray(STORE.sizes)) STORE.sizes.forEach((v, i) => { if (v != null) BALLSIZE[i] = v; });
+if (STORE.ovr) Object.assign(OVR, STORE.ovr);
+if (STORE.arena) Object.assign(ARENA, STORE.arena);
 const MODE_BG = {
   weapon: 'ember', flag: 'dusk', escape: 'void',
   drawer: 'charcoal', breaker: 'grid', accumulate: 'teal',
@@ -2754,6 +2949,10 @@ function rowChips(label, key, opts, val) {
     ${opts.map(o => `<div class="chip ${o.v === val ? 'on' : ''}" data-chip="${key}" data-v="${o.v}">${o.t}</div>`).join('')}
     </div></div>`;
 }
+function saveOvr() {
+  STORE.ovr = { text: OVR.text, pos: OVR.pos, bold: OVR.bold, italic: OVR.italic, size: OVR.size, colour: OVR.colour };
+  saveStore();
+}
 function rowToggle(label, key, val) {
   return `<div class="tog ${val ? 'on' : ''}" data-tog="${key}"><span>${label}</span><span class="sw"></span></div>`;
 }
@@ -2794,6 +2993,16 @@ function buildPanel() {
       ${PHOTO.ready ? 'Drawer will draw the photo\'s own edges. Other modes can wear it on the balls.'
         : 'Drawer can draw the photo itself; balls can wear it as a skin.'}</div></div>`;
   html += bgRow(c.bg);
+  html += `<div class="row"><label>Arena<b>${ARENA.shape === 'circle' ? 'circle' : ARENA.shape === 'square' ? 'square' : (arenaSides() + ' sides')}</b></label>
+    <div class="chips">
+      <div class="chip ${ARENA.shape === 'circle' ? 'on' : ''}" data-arena="circle">Circle</div>
+      <div class="chip ${ARENA.shape === 'square' ? 'on' : ''}" data-arena="square">Square</div>
+      <div class="chip ${ARENA.shape === 'polygon' ? 'on' : ''}" data-arena="polygon">Polygon</div>
+      <input type="color" id="arenaCol" value="${hueToHex(ARENA.hue == null ? MODES[key].hue : ARENA.hue)}"
+        title="Boundary colour" style="width:30px;height:26px;padding:0;border:1px solid var(--line);border-radius:7px;background:none;cursor:pointer">
+    </div>
+    <input type="range" id="arenaSides" min="3" max="12" step="1" value="${arenaSides() || 6}" style="width:100%;margin-top:9px">
+    <div style="font-size:10px;color:var(--dim);margin-top:4px">${arenaSides() ? arenaSides() + ' sides' : 'circle · slide for a polygon'}</div></div>`;
   html += rowChips('Format', 'format', [
     { v: '9:16', t: '9:16 · Shorts' }, { v: '16:9', t: '16:9 · wide' }
   ], STORE.format || '9:16');
@@ -2851,13 +3060,32 @@ function buildPanel() {
     for (let i = 0; i < n; i++) {
       const has = BALLPHOTO[i] && BALLPHOTO[i].img;
       html += `<div style="display:flex;gap:4px;align-items:center">
+        <input type="color" data-bhue="${i}" value="${hueToHex(ballHue(i))}" title="Colour for this ball"
+          style="width:30px;height:30px;padding:0;border:1px solid var(--line);border-radius:8px;background:none;cursor:pointer">
         <input type="text" data-name="${i}" maxlength="10" value="${(c.names[i] || NAMES[i])}">
+        <input type="range" data-bsize="${i}" min="0.6" max="1.8" step="0.1" value="${ballScale(i)}"
+          title="Size for this ball" style="width:56px">
         <div class="chip" data-bphoto="${i}" title="Photo for this ball"
           style="padding:6px 8px;${has ? 'border-color:rgba(49,209,255,.6);color:#bdefff' : ''}">${has ? '✓' : '+'}</div>
       </div>`;
     }
-    html += `</div></div>`;
+    html += `</div><div class="chips" style="margin-top:7px"><div class="chip" id="btnRandCol">Randomize colours</div></div></div>`;
   }
+  html += `<div class="row"><label>Text on frame<b>${OVR.text ? 'on' : 'off'}</b></label>
+    <input type="text" id="ovrText" maxlength="42" placeholder="leave empty for no text"
+      value="${(OVR.text || '').replace(/"/g, '&quot;')}">
+    <div class="chips" style="margin-top:7px">
+      <div class="chip ${OVR.bold !== false ? 'on' : ''}" data-ovrstyle="bold" style="font-weight:800">B</div>
+      <div class="chip ${OVR.italic ? 'on' : ''}" data-ovrstyle="italic" style="font-style:italic">I</div>
+      <div class="chip ${OVR.pos === 'top' ? 'on' : ''}" data-ovrpos="top">Top</div>
+      <div class="chip ${OVR.pos === 'bottom' ? 'on' : ''}" data-ovrpos="bottom">Bottom</div>
+      <input type="color" id="ovrCol" value="${OVR.colour || '#ffffff'}" title="Text colour"
+        style="width:30px;height:26px;padding:0;border:1px solid var(--line);border-radius:7px;background:none;cursor:pointer">
+    </div>
+    <input type="range" id="ovrSize" min="0.6" max="1.6" step="0.1" value="${OVR.size || 1}"
+      style="width:100%;margin-top:9px">
+    <div style="font-size:10px;color:var(--dim);margin-top:4px">Size ${(OVR.size || 1).toFixed(1)}x</div></div>`;
+  html += rowToggle('Faces on balls', 'faces', S.opts.faces !== false);
   html += rowToggle('Photo on balls', 'photoBalls', S.opts.photoBalls);
   html += rowToggle('Damage numbers', 'dmgNums', S.opts.dmgNums);
   html += rowToggle('Sound', 'sound', S.opts.sound);
@@ -2944,6 +3172,7 @@ function buildPanel() {
       if (k === 'dmgNums') S.opts.dmgNums = !S.opts.dmgNums;
       else if (k === 'photoBalls') S.opts.photoBalls = !S.opts.photoBalls;
       else if (k === 'sound') { S.opts.sound = !S.opts.sound; Snd.on = S.opts.sound; }
+      else if (k === 'faces') S.opts.faces = S.opts.faces === false;
       STORE.opts = Object.assign({}, S.opts);
       saveStore();
       buildPanel();
@@ -2974,6 +3203,71 @@ function buildPanel() {
     };
     fr.readAsDataURL(file);
   };
+  panel.querySelectorAll('[data-bhue]').forEach(inp => {
+    inp.oninput = () => {
+      BALLHUE[Number(inp.dataset.bhue)] = hexToHue(inp.value);
+      STORE.colours = BALLHUE.map(h => (h == null ? null : Math.round(h)));
+      saveStore();
+      restart();
+    };
+  });
+  panel.querySelectorAll('[data-bsize]').forEach(inp => {
+    inp.oninput = () => {
+      BALLSIZE[Number(inp.dataset.bsize)] = Number(inp.value);
+      STORE.sizes = BALLSIZE.map(v => (v == null ? null : v));
+      saveStore();
+      restart();
+    };
+  });
+  panel.querySelectorAll('[data-arena]').forEach(ch => {
+    ch.onclick = () => {
+      ARENA.shape = ch.dataset.arena;
+      if (ARENA.shape === 'polygon' && !ARENA.sides) ARENA.sides = 6;
+      STORE.arena = { shape: ARENA.shape, sides: ARENA.sides, hue: ARENA.hue };
+      saveStore(); buildPanel(); restart();
+    };
+  });
+  const as = el('arenaSides');
+  if (as) as.oninput = () => {
+    ARENA.sides = Number(as.value) || 6;
+    ARENA.shape = 'polygon';
+    STORE.arena = { shape: ARENA.shape, sides: ARENA.sides, hue: ARENA.hue };
+    saveStore(); restart();
+  };
+  const ac = el('arenaCol');
+  if (ac) ac.oninput = () => {
+    ARENA.hue = hexToHue(ac.value);
+    STORE.arena = { shape: ARENA.shape, sides: ARENA.sides, hue: ARENA.hue };
+    saveStore(); restart();
+  };
+  const rc = el('btnRandCol');
+  if (rc) rc.onclick = () => {
+    const n = clamp(cfgFor(key).n, 2, 8);
+    const base = rnd(0, 360);
+    for (let i = 0; i < n; i++) BALLHUE[i] = (base + i * (360 / Math.max(3, n)) + rnd(-14, 14) + 360) % 360;
+    STORE.colours = BALLHUE.map(h => (h == null ? null : Math.round(h)));
+    saveStore(); buildPanel(); restart();
+  };
+  const ot = el('ovrText');
+  if (ot) {
+    ot.oninput = () => { OVR.text = ot.value.slice(0, 42); saveOvr(); };
+    ot.onblur = () => { buildPanel(); };
+  }
+  panel.querySelectorAll('[data-ovrpos]').forEach(ch => {
+    ch.onclick = () => { OVR.pos = ch.dataset.ovrpos; saveOvr(); buildPanel(); };
+  });
+  panel.querySelectorAll('[data-ovrstyle]').forEach(ch => {
+    ch.onclick = () => {
+      const k = ch.dataset.ovrstyle;
+      if (k === 'bold') OVR.bold = OVR.bold === false;
+      else OVR.italic = !OVR.italic;
+      saveOvr(); buildPanel();
+    };
+  });
+  const oc = el('ovrCol');
+  if (oc) oc.oninput = () => { OVR.colour = oc.value; saveOvr(); };
+  const os = el('ovrSize');
+  if (os) os.oninput = () => { OVR.size = Number(os.value) || 1; saveOvr(); };
   panel.querySelectorAll('[data-name]').forEach(inp => {
     inp.oninput = () => {
       const i = Number(inp.dataset.name);
@@ -2990,6 +3284,7 @@ function buildPanel() {
 
 /* ---------------- run control ---------------- */
 function openMode(key) {
+  audioStop();                       // never carry a track from another mode
   S.modeKey = key;
   S.mode = MODES[key];
   home.classList.remove('show');
@@ -2997,7 +3292,10 @@ function openMode(key) {
   startRun();
   buildPanel();
   Snd.boot();
+  if (usesMusic(key) && AUDIO.ready) { try { AUDIO.el.currentTime = 0; } catch (e) {} audioPlay(); }
 }
+
+function usesMusic(key) { return key === 'escape' || key === 'rhythmic'; }
 
 function startRun() {
   const cfg = cfgFor(S.modeKey);
@@ -3022,6 +3320,10 @@ function startRun() {
 
 function restart() {
   if (!S.mode) return;
+  if (usesMusic(S.modeKey)) {
+    if (AUDIO.ready) { try { AUDIO.el.currentTime = 0; } catch (e) {} audioPlay(); }
+    else audioStop();
+  } else audioStop();
   startRun();
   buildPanel();
 }
@@ -3122,8 +3424,11 @@ try {
 } catch (e) {}
 try { setFormat(STORE.format || '9:16'); } catch (e) {}
 btnRec.onclick = toggleRec;
-btnModes.onclick = () => { home.classList.add('show'); buildHome(); };
-btnSet.onclick = () => { buildPanel(); panel.classList.toggle('show'); };
+btnModes.onclick = () => { audioStop(); closePanel(); home.classList.add('show'); buildHome(); };
+btnSet.onclick = () => {
+  if (home.classList.contains('show')) return;   // no settings on the home screen
+  buildPanel(); panel.classList.toggle('show');
+};
 btnRand.onclick = () => {
   const key = S.modeKey;
   const cur = cfgFor(key);
