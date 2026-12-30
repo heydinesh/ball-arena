@@ -3551,6 +3551,134 @@ const SpinnerMode = {
   }
 };
 /* ============================================================
+   MODE 10 — PREDICTION ROUND  ("Will the ball MULTIPLY?")
+   modelled on reference video 4: four coloured targets inside
+   concentric arcs, rings drift outward, and the round answers its
+   own question - it multiplies or it does not
+   ============================================================ */
+const PredictMode = {
+  noOverlay: true,
+  key: 'predict',
+  title: 'Will It Multiply?',
+  hue: 265,
+  defaults: { dur: 20, chance: 70, rings: 40, speed: 1 },
+  subtitle() { return 'watch the ring - does it multiply?'; },
+
+  init(cfg) {
+    this.c = Object.assign({}, this.defaults, cfg || {});
+    this.cx = W / 2; this.cy = H * 0.58;
+    this.dur = clamp(this.c.dur == null ? 20 : this.c.dur, 8, 40);
+    this.rings = [];
+    this.cols = [210, 140, 55, 0];          // blue, green, yellow, red
+    this.counts = [0, 0, 0, 0];
+    this.t = 0;
+    this.hero = { a: rnd(0, TAU), r: 118, sp: 1.15, hue: 265 };
+    this.multiplied = null;                  // decided when the moment comes
+    this.decideAt = this.dur * rnd(0.35, 0.55);
+    this.verdictT = 0;
+    this.done = false;
+  },
+
+  spawnRing(hue, a, r, sp) {
+    this.rings.push({ a, r, sp, hue, life: 0, max: rnd(1.6, 2.8), w: rnd(4, 7) });
+  },
+
+  step(dt) {
+    this.t += dt;
+    this.hero.a += this.hero.sp * dt;
+    // a slow drift of rings even before the answer
+    if (RND() < dt * 4.2) {
+      const i = (RND() * 4) | 0;
+      this.spawnRing(this.cols[i], rnd(0, TAU), 20, rnd(40, 70));
+      this.counts[i]++;
+    }
+    if (this.multiplied === null && this.t >= this.decideAt) {
+      this.multiplied = RND() * 100 < (this.c.chance == null ? 70 : this.c.chance);
+      if (this.multiplied) {
+        const n = clamp(this.c.rings == null ? 40 : this.c.rings | 0, 8, 80);
+        for (let k = 0; k < n; k++) {
+          const i = k % 4;
+          this.spawnRing(this.cols[i], (k / n) * TAU + rnd(-0.1, 0.1), 26 + rnd(0, 10), rnd(60, 110));
+          this.counts[i]++;
+        }
+        S.shake = 8;
+        Snd.note(9, 0.3, 'triangle', 0.22, 1.1);
+      } else {
+        Snd.note(2, 0.25, 'sine', 0.16, 0.8);
+      }
+    }
+    for (let i = this.rings.length - 1; i >= 0; i--) {
+      const r = this.rings[i];
+      r.life += dt;
+      r.r += r.sp * dt;
+      r.a += 0.5 * dt;
+      if (r.life > r.max || r.r > 330) this.rings.splice(i, 1);
+    }
+    if (this.t >= this.dur && !this.done) {
+      this.done = true;
+      this.verdictT = 0;
+      later(200, () => endMatch(this.multiplied ? 'IT MULTIPLIED' : 'NOT THIS TIME', 265));
+    }
+    setStat(S.over ? '' : Math.round(Math.max(0, this.dur - this.t)) + 's');
+  },
+
+  draw() {
+    clearBg();
+    const cx = this.cx, cy = this.cy;
+    // concentric arcs
+    ctx.save();
+    ctx.strokeStyle = 'rgba(210,222,245,.5)'; ctx.lineWidth = 2;
+    for (let i = 1; i <= 5; i++) {
+      ctx.beginPath(); ctx.arc(cx, cy + 62, 52 * i, Math.PI * 1.08, Math.PI * 1.92); ctx.stroke();
+    }
+    ctx.restore();
+    // the four targets
+    const names = ['', '', '', ''];
+    this.cols.forEach((h, i) => {
+      const y = cy - 62 + i * 40;
+      ctx.save();
+      ctx.strokeStyle = hsl(h, 92, 62); ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(cx, y, 13, 0, TAU); ctx.stroke();
+      ctx.fillStyle = 'rgba(230,240,255,.85)';
+      ctx.font = '700 19px "Segoe UI",system-ui,sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText(String(this.counts[i]), cx - 26, y + 6);
+      ctx.restore();
+    });
+    // rings drifting out
+    for (const r of this.rings) {
+      const x = cx + Math.cos(r.a) * r.r, y = cy + 62 + Math.sin(r.a) * r.r * 0.62;
+      const fade = 1 - r.life / r.max;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0.08, fade);
+      ctx.strokeStyle = hsl(r.hue, 92, 64); ctx.lineWidth = r.w;
+      ctx.beginPath(); ctx.arc(x, y, 14 + r.r * 0.06, 0, TAU); ctx.stroke();
+      ctx.restore();
+    }
+    // the hero ring
+    const hx = cx + Math.cos(this.hero.a) * this.hero.r;
+    const hy = cy + 62 + Math.sin(this.hero.a) * this.hero.r * 0.62;
+    ctx.save();
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(hx, hy, 17, 0, TAU); ctx.stroke();
+    ctx.restore();
+    // title and verdict
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(240,246,255,.95)';
+    ctx.font = '800 30px "Segoe UI",system-ui,sans-serif';
+    ctx.fillText('Will the ball', W / 2, 96);
+    ctx.fillStyle = '#ff4d6d';
+    ctx.fillText('MULTIPLY?', W / 2, 132);
+    if (this.multiplied !== null && this.t < this.dur) {
+      ctx.fillStyle = this.multiplied ? '#31d1ff' : 'rgba(200,210,230,.8)';
+      ctx.font = '800 26px "Segoe UI",system-ui,sans-serif';
+      ctx.fillText(this.multiplied ? 'YES - IT MULTIPLIED' : 'NO - ONE RING ONLY', W / 2, H - 150);
+    }
+    ctx.restore();
+  }
+};
+/* ============================================================
    Mode registry + UI
    ============================================================ */
 const MODES = {
@@ -3562,6 +3690,7 @@ const MODES = {
   accumulate: AccumulateMode,
   multiply: MultiplyMode,
   spinner: SpinnerMode,
+  predict: PredictMode,
   ghost: GhostMode,
   rhythmic: RhythmicMode
 };
@@ -3575,7 +3704,8 @@ const META = [
   { key: 'accumulate', name: 'Accumulate Mode', sub: 'one ball becomes a crowd' },
   { key: 'rhythmic', name: 'Rhythmic Mode', sub: 'every bounce plays the next note' },
   { key: 'multiply', name: 'Ball Multiply', sub: 'paddle hits multiply one ball to the limit', tag: 'new' },
-  { key: 'spinner', name: 'Spinner Overflow', sub: 'one ball through the spinner fills the ring', tag: 'new' }
+  { key: 'spinner', name: 'Spinner Overflow', sub: 'one ball through the spinner fills the ring', tag: 'new' },
+  { key: 'predict', name: 'Will It Multiply?', sub: 'watch the ring - does it multiply?', tag: 'new' }
 ];
 
 const SOON = ['Crush Split', 'Land Grab', 'Stair Push', 'Picture Reveal 3D',
@@ -3914,6 +4044,10 @@ function buildPanel() {
     html += rowRange('Spinner size', 'size', 40, 150, 5, c.size);
     html += rowRange('Balls per pass', 'mult', 2, 4, 1, c.mult);
     html += rowRange('Ball speed', 'speed', 150, 600, 10, c.speed);
+  } else if (key === 'predict') {
+    html += rowRange('Round length', 'dur', 10, 40, 1, c.dur, 's');
+    html += rowRange('Chance it multiplies', 'chance', 0, 100, 10, c.chance, '%');
+    html += rowRange('Rings when it does', 'rings', 8, 80, 4, c.rings);
   } else if (key === 'ghost') {
     html += rowRange('Run length', 'dur', 8, 30, 1, c.dur, 's');
     html += rowRange('Hazard balls', 'hazards', 0, 6, 1, c.hazards);
