@@ -782,7 +782,9 @@ function drawFace(b, hpShown) {
   const my = cy + (hpShown ? r * 0.30 : r * 0.36);
   if (hit) {
     ctx.fillStyle = '#10131c';
-    ctx.beginPath(); ctx.ellipse(b.x, my, r * 0.16, r * 0.13, 0, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(b.x, my, r * 0.11, r * 0.085, 0, 0, TAU); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.55)';
+    ctx.beginPath(); ctx.ellipse(b.x - r * 0.03, my + r * 0.03, r * 0.04, r * 0.025, 0, 0, TAU); ctx.fill();
   } else if (low) {
     ctx.beginPath(); ctx.moveTo(b.x - r * 0.18, my); ctx.lineTo(b.x + r * 0.18, my); ctx.stroke();
   } else {
