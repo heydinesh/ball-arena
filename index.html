@@ -1600,7 +1600,7 @@ const WeaponMode = {
   key: 'weapon',
   title: 'Weapon Ball Battle',
   hue: 196,
-  defaults: { style: 'growing', n: 4, hp: 100, dmg: 10, spin: 180, wlen: 108, inv: 380 },
+  defaults: { style: 'growing', n: 4, hp: 200, dmg: 10, spin: 180, wlen: 108, inv: 380, pace: 1 },
   styleName() {
     return this.c.style === 'growing' ? 'Growing weapons'
       : this.c.style === 'pickups' ? 'Pickups' : 'Orbit';
@@ -1634,7 +1634,7 @@ const WeaponMode = {
         r0: r0, r: P.r, m: P.r * P.r,
         hue: ballHue(i),
         name: (c.names && c.names[i]) || NAMES[i % NAMES.length],
-        hp: c.hp, maxHp: c.hp, alive: true,
+        hp: Math.round(c.hp * (c.pace || 1)), maxHp: Math.round(c.hp * (c.pace || 1)), alive: true,
         inv: 0.7, hitFlash: 0, wgrow: 0,          // brief grace: nobody loses a ball before the fight settles
         wa: rnd(0, TAU),
         spin: (c.spin * Math.PI / 180) * (i % 2 ? 1 : -1),
@@ -3329,6 +3329,8 @@ function buildPanel() {
       { v: 'growing', t: 'Growing weapons' }, { v: 'pickups', t: 'Pickups' }, { v: 'orbit', t: 'Orbit' }
     ], c.style);
     html += rowRange('Fighters', 'n', 2, 8, 1, c.n);
+    html += rowRange('Match pace', 'pace', 0.5, 2, 0.1, (c.pace || 1).toFixed(1),
+      '\u00d7 \u00b7 about ' + Math.round(60 * (c.pace || 1)) + 's');
     html += rowRange('Starting HP', 'hp', 20, 500, 10, c.hp);
     html += rowRange('Damage per hit', 'dmg', 1, 50, 1, c.dmg);
     html += rowRange('Spin speed', 'spin', 60, 720, 20, c.spin, '°');
@@ -3437,7 +3439,9 @@ function buildPanel() {
       const v = Number(inp.value);
       const suf = inp.dataset.suffix || '';
       const lbl = el('v_' + k);
-      if (lbl) lbl.textContent = v + suf;
+      if (lbl) lbl.textContent = k === 'pace'
+        ? v.toFixed(1) + '\u00d7 \u00b7 about ' + Math.round(60 * v) + 's'
+        : v + suf;
       STORE[key] = Object.assign(cfgFor(key), STORE[key] || {}, { [k]: v });
       saveStore();
       if (k === 'n') { buildPanel(); restart(); return; }   // roster change needs new balls
@@ -4217,7 +4221,15 @@ function applyBallLook() {
 function applyLive(key, v) {
   const m = S.mode;
   if (!m) return;
+  const prev = m.c ? m.c[key] : null;
   if (m.c) m.c[key] = v;
+  if (key === 'pace' && m.balls && prev) {
+    const k = v / prev;
+    m.balls.forEach(b => {
+      b.maxHp = Math.max(1, Math.round(b.maxHp * k));
+      b.hp = Math.max(1, Math.round(b.hp * k));
+    });
+  }
   if (key === 'dmg' && m.balls) m.balls.forEach(b => { if (b.wdmg != null) b.wdmg = v * (0.6 + 0.4 * ballScale(b.id || 0)); });
   if (key === 'hp' && m.balls) m.balls.forEach(b => { b.maxHp = v; b.hp = Math.min(b.hp, v); });
   if (key === 'spin' && m.balls) m.balls.forEach(b => { b.spin = (v * Math.PI / 180) * ((b.id % 2) ? 1 : -1); });
