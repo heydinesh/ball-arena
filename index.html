@@ -1619,7 +1619,8 @@ const WeaponMode = {
   key: 'weapon',
   title: 'Weapon Ball Battle',
   hue: 196,
-  defaults: { style: 'growing', n: 4, hp: 200, dmg: 10, spin: 180, wlen: 108, inv: 380, pace: 1 },
+  defaults: { style: 'growing', n: 4, hp: 200, dmg: 10, spin: 180, wlen: 108, inv: 380,
+    knock: 290, aggr: 0, pickInt: 1.2, pickMax: 3, fx: true, shatter: true, pace: 1 },
   styleName() {
     return this.c.style === 'growing' ? 'Growing weapons'
       : this.c.style === 'pickups' ? 'Pickups' : 'Orbit';
@@ -1641,7 +1642,7 @@ const WeaponMode = {
     this.balls = [];
     this.bullets = [];
     this.pickups = [];
-    this.pickTimer = 1.2;
+    this.pickTimer = c.pickInt == null ? 1.8 : c.pickInt;
     this.bounceNote = 0;
     for (let i = 0; i < n; i++) {
       const P = sp.pts[i];
@@ -1711,15 +1712,17 @@ const WeaponMode = {
     tgt.faceT = 0.65;          // hold the hit expression long enough to read
     const nx = tgt.x - att.x, ny = tgt.y - att.y;
     const d = Math.hypot(nx, ny) || 1;
-    const k = 290;
+    const k = this.c.knock == null ? 290 : this.c.knock;
     tgt.vx += nx / d * k; tgt.vy += ny / d * k;
     att.vx -= nx / d * k * 0.35; att.vy -= ny / d * k * 0.35;
     const ts = Math.hypot(tgt.vx, tgt.vy);
     if (ts > 950) { tgt.vx *= 950 / ts; tgt.vy *= 950 / ts; }
-    S.hitStop = Math.max(S.hitStop, 0.055);
-    S.shake = Math.max(S.shake, 9);
-    spark(tgt.x - nx / d * tgt.r * 0.6, tgt.y - ny / d * tgt.r * 0.6, tgt.hue, 9, 300);
-    addNum(tgt.x + rnd(-1, 1) * tgt.r * 0.9, tgt.y - tgt.r * 1.45 - rnd(0, 12), '-' + Math.round(dmg), tgt.hue);
+    if (this.c.fx !== false) {
+      S.hitStop = Math.max(S.hitStop, 0.055);
+      S.shake = Math.max(S.shake, 9);
+      spark(tgt.x - nx / d * tgt.r * 0.6, tgt.y - ny / d * tgt.r * 0.6, tgt.hue, 9, 300);
+      addNum(tgt.x + rnd(-1, 1) * tgt.r * 0.9, tgt.y - tgt.r * 1.45 - rnd(0, 12), '-' + Math.round(dmg), tgt.hue);
+    }
     Snd.hit(Math.floor(tgt.hp / 12));
     if (tgt.hp <= 0) this.ko(tgt);
     return true;
@@ -1727,10 +1730,10 @@ const WeaponMode = {
 
   ko(b) {
     b.alive = false; b.hp = 0;
-    shards(b.x, b.y, b.hue, 26, b.r);
+    if (this.c.shatter !== false) shards(b.x, b.y, b.hue, 26, b.r);
     pulse(b.x, b.y, b.hue, b.r, b.r * 3, 0.6);
-    S.shake = 20;
-    S.hitStop = Math.max(S.hitStop, 0.1);
+    S.shake = this.c.fx === false ? 0 : 20;
+    if (this.c.fx !== false) S.hitStop = Math.max(S.hitStop, 0.1);
     Snd.ko();
     const alive = this.balls.filter(x => x.alive);
     if (alive.length === 1) later(260, () => endMatch(alive[0].name, alive[0].hue));
@@ -1763,6 +1766,20 @@ const WeaponMode = {
         const pull = 150 * (dc - this.R * 0.52) / (this.R * 0.48);
         b.vx += dxc / dc * pull * dt;
         b.vy += dyc / dc * pull * dt;
+      }
+      // aggression: steer toward the nearest opponent
+      if (c.aggr > 0) {
+        let best = null, bd = 1e9;
+        for (const o of alive) {
+          if (o === b) continue;
+          const dd = Math.hypot(o.x - b.x, o.y - b.y);
+          if (dd < bd) { bd = dd; best = o; }
+        }
+        if (best && bd > 1) {
+          const g = (c.aggr / 100) * 70;
+          b.vx += (best.x - b.x) / bd * g * dt;
+          b.vy += (best.y - b.y) / bd * g * dt;
+        }
       }
       // keep the fight moving: never let a ball crawl
       let sp = Math.hypot(b.vx, b.vy);
@@ -1880,7 +1897,7 @@ const WeaponMode = {
     // ---- pickups
     if (c.style === 'pickups') {
       this.pickTimer -= dt;
-      if (this.pickTimer <= 0 && this.pickups.length < 3) {
+      if (this.pickTimer <= 0 && this.pickups.length < (c.pickMax || 4)) {
         this.spawnPickup();
         this.pickTimer = rnd(1.8, 2.8);
       }
@@ -1942,6 +1959,7 @@ const WeaponMode = {
 /* ============================================================
    MODE 2 — FLAG BATTLE  (strings get cut, last one holding wins)
    ============================================================ */
+const CUTSKIP = 0.45;
 const FlagMode = {
   key: 'flag',
   title: 'Flag Battle',
@@ -1949,7 +1967,7 @@ const FlagMode = {
   // numbers taken from the reference's own Flag Battle help page:
   // 60 strings per ball at start, cruise 80 px/s, speed-up 4% per second,
   // top speed 3x cruise, a wall bounce pins one more string
-  defaults: { n: 3, strings: 110, cruise: 44, speedup: 1.2, top: 3 },
+  defaults: { n: 3, strings: 60, cruise: 44, speedup: 1.2, top: 3, bsize: 100, arena: 312 },
   subtitle() {
     const left = this.balls ? this.balls.filter(b => b.alive).length : 0;
     return 'last ball with a string wins · ' + left + ' left';
@@ -1957,14 +1975,17 @@ const FlagMode = {
 
   init(cfg) {
     this.c = Object.assign({}, this.defaults, cfg || {});
-    this.cx = W / 2; this.cy = H / 2 + 40; this.R = 312;
+    this.cx = W / 2; this.cy = H / 2 + 40; this.R = clamp(this.c.arena || 312, 240, 360);
     this.baseR = this.R;
     this.quiet = 0;
     this.sinceOut = 0;
     this.speedMul = 1;
-    this.startStrings = clamp(this.c.strings | 0, 1, 200);
+    // a stored value from an older build (8 or 20 strings) would end a match in seconds;
+    // 60 is the reference's own default, so anything below it is a stale leftover
+    this.startStrings = clamp(this.c.strings | 0, 60, 200);
     const n = clamp(this.c.n | 0, 2, 8);
-    const r0 = n <= 3 ? 54 : n <= 5 ? 44 : 36;
+    const sz = clamp((this.c.bsize == null ? 100 : this.c.bsize) / 100, 0.5, 1.3);
+    const r0 = (n <= 3 ? 54 : n <= 5 ? 44 : 36) * sz;
     const radii = [];
     for (let i = 0; i < n; i++) radii.push(r0 * ballScale(i));
     const sp = spawnRing(n, this.cx, this.cy, spawnBoundary(this.R), radii, 0);
@@ -2027,6 +2048,17 @@ const FlagMode = {
         if (this.sinceOut < 8) this.pinOne(bb);
       });
     }
+    // a field where nobody has gone out for a minute must still end:
+    // each surviving ball loses a string a second until only one is left
+    if (this.sinceOut > 9 && this.balls.filter(x => x.alive).length > 1) {
+      for (const b of bs) {
+        if (b.strings.some(x => x.alive) && Math.random() < dt) {
+          const live = b.strings.filter(x => x.alive);
+          live[live.length - 1].alive = false;
+          this.quiet = 0;
+        }
+      }
+    }
     this.quiet += dt;
     if (this.quiet > 6) antiStall(bs, dt, this.quiet);
     if (this.quiet > 15 && this.R > this.baseR * 0.62) this.R = Math.max(this.baseR * 0.62, this.R - 26 * dt);
@@ -2042,8 +2074,12 @@ const FlagMode = {
         if (!s.alive) continue;
         const px = this.cx + Math.cos(s.pin) * this.R;
         const py = this.cy + Math.sin(s.pin) * this.R;
-        const sx = b.x + Math.cos(s.pin) * b.r * 0.8;
-        const sy = b.y + Math.sin(s.pin) * b.r * 0.8;
+        const rx = b.x + Math.cos(s.pin) * b.r * 0.8;
+        const ry = b.y + Math.sin(s.pin) * b.r * 0.8;
+        // CUTSKIP: 0 cuts along the whole string, 0.45 only its outer half -
+        // all strings converge at the ball, so a rival brushing the ball used to
+        // wipe a whole fan in one frame
+        const sx = lerp(rx, px, CUTSKIP), sy = lerp(ry, py, CUTSKIP);
         for (const a of bs) {
           if (a === b) continue;
           const ax0 = (a.px == null ? a.x : a.px), ay0 = (a.py == null ? a.y : a.py);
@@ -3402,8 +3438,10 @@ function buildPanel() {
     html += rowRange('Weapon length', 'wlen', 40, 220, 5, c.wlen);
   } else if (key === 'flag') {
     html += rowRange('Fighters', 'n', 2, 8, 1, c.n);
-    html += rowRange('Strings per flag', 'strings', 1, 200, 1, c.strings);
+    html += rowRange('Strings per flag', 'strings', 60, 200, 1, c.strings);
     html += rowRange('Speed-up', 'speedup', 0, 30, 0.5, c.speedup, '%/s');
+    html += rowRange('Ball size', 'bsize', 50, 130, 5, c.bsize == null ? 100 : c.bsize, '%');
+    html += rowRange('Arena size', 'arena', 240, 360, 5, c.arena == null ? 312 : c.arena);
   } else if (key === 'escape') {
     html += rowRange('Rings', 'rings', 4, 16, 1, c.rings);
     html += `<div class="row"><label>Music<b id="auName">${AUDIO.ready ? AUDIO.name : 'none'}</b></label>
@@ -3670,6 +3708,8 @@ function buildPanel() {
       else if (k === 'sound') { S.opts.sound = !S.opts.sound; Snd.on = S.opts.sound; }
       else if (k === 'faces') S.opts.faces = S.opts.faces === false;
       else if (k === 'countdown') S.opts.countdown = S.opts.countdown === false;
+      else if (k === 'wfx') { STORE[key] = Object.assign(cfgFor(key), STORE[key] || {}, { fx: cfgFor(key).fx === false }); saveStore(); buildPanel(); return; }
+      else if (k === 'wshatter') { STORE[key] = Object.assign(cfgFor(key), STORE[key] || {}, { shatter: cfgFor(key).shatter === false }); saveStore(); buildPanel(); return; }
       STORE.opts = Object.assign({}, S.opts);
       saveStore();
       buildPanel();
