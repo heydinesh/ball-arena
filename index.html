@@ -1946,7 +1946,10 @@ const FlagMode = {
   key: 'flag',
   title: 'Flag Battle',
   hue: 48,
-  defaults: { n: 4, strings: 8, pace: 1 },
+  // numbers taken from the reference's own Flag Battle help page:
+  // 60 strings per ball at start, cruise 80 px/s, speed-up 4% per second,
+  // top speed 3x cruise, a wall bounce pins one more string
+  defaults: { n: 3, strings: 60, cruise: 80, speedup: 4, top: 3 },
   subtitle() {
     const left = this.balls ? this.balls.filter(b => b.alive).length : 0;
     return 'last ball with a string wins · ' + left + ' left';
@@ -1957,6 +1960,9 @@ const FlagMode = {
     this.cx = W / 2; this.cy = H / 2 + 40; this.R = 312;
     this.baseR = this.R;
     this.quiet = 0;
+    this.sinceOut = 0;
+    this.speedMul = 1;
+    this.startStrings = clamp(this.c.strings | 0, 1, 200);
     const n = clamp(this.c.n | 0, 2, 8);
     const r0 = n <= 3 ? 54 : n <= 5 ? 44 : 36;
     const radii = [];
@@ -1965,25 +1971,27 @@ const FlagMode = {
     this.balls = [];
     for (let i = 0; i < n; i++) {
       const P = sp.pts[i];
+      const dir = P.a + Math.PI / 2 + rnd(-0.9, 0.9);
       const b = {
         id: i, x: P.x, y: P.y,
-        vx: Math.cos(P.a + Math.PI / 2 + rnd(-1.15, 1.15)) * 150,
-        vy: Math.sin(P.a + Math.PI / 2 + rnd(-1.15, 1.15)) * 150,
+        vx: Math.cos(dir) * this.c.cruise, vy: Math.sin(dir) * this.c.cruise,
         r0: r0, r: P.r, m: P.r * P.r, hue: ballHue(i),
         name: (this.c.names && this.c.names[i]) || NAMES[i % NAMES.length],
-        alive: true, hitFlash: 0, cutCd: 0, strings: []
+        alive: true, hitFlash: 0, strings: []
       };
-      this.buildStrings(b);
+      this.buildStrings(b, n);
       this.balls.push(b);
     }
     this.t = 0;
     checkSpawn(this.balls, this.cx, this.cy, this.R, 'flag n=' + n);
   },
 
-  buildStrings(b) {
-    const K = clamp(this.c.strings | 0, 1, 12);
+  // a fan of strings, pinned to this ball's own share of the ring
+  buildStrings(b, n) {
+    const K = this.startStrings;
+    const sector = TAU / n;
     const out = Math.atan2(b.y - this.cy, b.x - this.cx);
-    const spread = 1.15;
+    const spread = sector * 0.9;
     b.strings = [];
     for (let k = 0; k < K; k++) {
       const f = K === 1 ? 0.5 : k / (K - 1);
@@ -1991,30 +1999,32 @@ const FlagMode = {
     }
   },
 
+  pinOne(b) {
+    // a wall bounce pins one more string where the ball hit
+    const out = Math.atan2(b.y - this.cy, b.x - this.cx);
+    b.strings.push({ pin: out + rnd(-0.35, 0.35), alive: true });
+    if (b.strings.length > this.startStrings * 2) b.strings.shift();
+  },
+
   step(dt) {
     this.t += dt;
+    this.sinceOut += dt;
+    // the field speeds up steadily, capped at Top speed x cruise
+    this.speedMul = Math.min(this.c.top, 1 + (this.c.speedup / 100) * this.t);
+    const want = this.c.cruise * this.speedMul;
     const bs = this.balls.filter(b => b.alive);
+
     for (const b of bs) {
-      b.px = b.x; b.py = b.y;              // where it was, for the real crossing test
+      b.px = b.x; b.py = b.y;
       b.x += b.vx * dt; b.y += b.vy * dt;
       if (b.hitFlash > 0) b.hitFlash = Math.max(0, b.hitFlash - dt * 3);
       const sp = Math.hypot(b.vx, b.vy);
-      if (sp > 0.001) {
-        const want = Math.max(225, sp * (1 + dt * 0.04));
-        b.vx *= want / sp; b.vy *= want / sp;
-      }
+      if (sp > 0.001) { b.vx *= want / sp; b.vy *= want / sp; }
       bounceArena(b, this.cx, this.cy, this.R, 1, (bb) => {
-        spark(bb.x + rnd(-8, 8), bb.y + rnd(-8, 8), bb.hue, 3, 150);
-        Snd.note(this.noteI = ((this.noteI | 0) + 1) % 8, 0.06, 'sine', 0.13);
-        // every wall bounce pins one more string back on (as the reference does)
-        const cut = bb.strings.filter(x => !x.alive);
-        if (cut.length) {
-          const out = Math.atan2(bb.y - this.cy, bb.x - this.cx);
-          for (let i = 0; i < Math.min(1, cut.length); i++) {
-            cut[i].alive = true;
-            cut[i].pin = out + rnd(-0.5, 0.5);
-          }
-        }
+        spark(bb.x + rnd(-8, 8), bb.y + rnd(-8, 8), bb.hue, 2, 120);
+        // bounces stop adding strings if nobody has gone out for a while,
+        // so a match always ends (reference behaviour)
+        if (this.sinceOut < 8) this.pinOne(bb);
       });
     }
     this.quiet += dt;
@@ -2022,41 +2032,37 @@ const FlagMode = {
     if (this.quiet > 15 && this.R > this.baseR * 0.62) this.R = Math.max(this.baseR * 0.62, this.R - 26 * dt);
 
     collideBalls(bs, 1, (a, b) => {
-      spark((a.x + b.x) / 2, (a.y + b.y) / 2, 48, 3, 170);
+      spark((a.x + b.x) / 2, (a.y + b.y) / 2, 48, 2, 140);
     });
 
-    // cutting: a string is cut only when another ball's path this frame really
-    // crosses that string's line. Every string crossed is cut, no timers.
+    // cutting: touching a rival's string cuts it. One string per ball per frame,
+    // so a ball can never be stripped in a single moment.
     for (const b of bs) {
+      let cutThisFrame = false;
       for (const s of b.strings) {
+        if (cutThisFrame) break;
         if (!s.alive) continue;
         const px = this.cx + Math.cos(s.pin) * this.R;
         const py = this.cy + Math.sin(s.pin) * this.R;
         const sx = b.x + Math.cos(s.pin) * b.r * 0.8;
         const sy = b.y + Math.sin(s.pin) * b.r * 0.8;
-        let crossed = false, cx0 = 0, cy0 = 0;
         for (const a of bs) {
           if (a === b) continue;
           const ax0 = (a.px == null ? a.x : a.px), ay0 = (a.py == null ? a.y : a.py);
-          // sweep the attacker's body (radius) across the string line
-          const rad = a.r * 0.62;
-          if (segSeg([ax0, ay0], [a.x, a.y], [sx, sy], [px, py])
-              || segCircle(sx, sy, px, py, ax0, ay0, rad)
-              || segCircle(sx, sy, px, py, a.x, a.y, rad)) {
-            crossed = true;
-            cx0 = lerp(ax0, a.x, 0.5); cy0 = lerp(ay0, a.y, 0.5);
+          if (segCircle(sx, sy, px, py, a.x, a.y, a.r * 0.62)
+              || segSeg([ax0, ay0], [a.x, a.y], [sx, sy], [px, py])) {
+            s.alive = false;
+            cutThisFrame = true;
+            spark(lerp(sx, px, 0.5), lerp(sy, py, 0.5), b.hue, 5, 180);
+            Snd.note(this.noteI = ((this.noteI | 0) + 1) % 10, 0.07, 'triangle', 0.2, 1.3);
+            this.quiet = 0;
             break;
           }
-        }
-        if (crossed) {
-          s.alive = false;
-          spark(cx0, cy0, b.hue, 7, 220);
-          Snd.note(rint(0, 7), 0.09, 'triangle', 0.22, 1.4);
-          this.quiet = 0;
         }
       }
       if (b.strings.every(s => !s.alive) && b.alive) {
         b.alive = false;
+        this.sinceOut = 0;
         shards(b.x, b.y, b.hue, 16, b.r);
         pulse(b.x, b.y, b.hue, b.r, b.r * 2.6, 0.5);
         Snd.ko();
@@ -2074,12 +2080,12 @@ const FlagMode = {
     for (const b of this.balls) {
       if (!b.alive) continue;
       ctx.save();
+      ctx.lineWidth = 1.2;
       for (const s of b.strings) {
         if (!s.alive) continue;
         const px = this.cx + Math.cos(s.pin) * this.R;
         const py = this.cy + Math.sin(s.pin) * this.R;
-        ctx.strokeStyle = hsl(b.hue, 100, 72, 0.5);
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = hsl(b.hue, 100, 72, 0.34);
         ctx.beginPath();
         ctx.moveTo(b.x + Math.cos(s.pin) * b.r * 0.8, b.y + Math.sin(s.pin) * b.r * 0.8);
         ctx.lineTo(px, py);
@@ -3396,8 +3402,8 @@ function buildPanel() {
     html += rowRange('Weapon length', 'wlen', 40, 220, 5, c.wlen);
   } else if (key === 'flag') {
     html += rowRange('Fighters', 'n', 2, 8, 1, c.n);
-    html += rowRange('Match pace', 'pace', 0.5, 2, 0.1, (c.pace || 1).toFixed(1),
-      '\u00d7 \u00b7 hold ' + (1.5 * (c.pace || 1)).toFixed(1) + 's');
+    html += rowRange('Strings per flag', 'strings', 1, 200, 1, c.strings);
+    html += rowRange('Speed-up', 'speedup', 0, 30, 0.5, c.speedup, '%/s');
   } else if (key === 'escape') {
     html += rowRange('Rings', 'rings', 4, 16, 1, c.rings);
     html += `<div class="row"><label>Music<b id="auName">${AUDIO.ready ? AUDIO.name : 'none'}</b></label>
@@ -3504,7 +3510,7 @@ function buildPanel() {
         : v + suf;
       STORE[key] = Object.assign(cfgFor(key), STORE[key] || {}, { [k]: v });
       saveStore();
-      if (k === 'n') { buildPanel(); restart(); return; }   // roster change needs new balls
+      if (k === 'n' || k === 'strings' || k === 'speedup') { buildPanel(); restart(); return; }
       applyLive(k, v);
       if (k === 'dur' || k === 'rings' || k === 'cap' || k === 'hazards' || k === 'sides') { /* read live by the mode */ }
     };
