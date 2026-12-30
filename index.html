@@ -39,6 +39,10 @@
   button.rec{color:#ffdfe4;border-color:rgba(255,77,109,.45);background:rgba(255,77,109,.14)}
   button.rec:hover{background:rgba(255,77,109,.26)}
   button.rec.on{background:#ff2d55;color:#fff;border-color:#ff2d55;animation:pulse 1.4s infinite}
+  select{font-family:inherit;font-size:11.5px;font-weight:600;color:var(--txt);
+    background:rgba(255,255,255,.055);border:1px solid var(--line);border-radius:8px;
+    padding:7px 8px;cursor:pointer;outline:none}
+  select:hover{background:rgba(255,255,255,.12)}
   button.pri{background:linear-gradient(180deg,#3ad9ff,#1ba6d8);color:#001018;border-color:#3ad9ff;
     font-weight:800}
   @keyframes pulse{50%{opacity:.55}}
@@ -131,6 +135,14 @@
     <div class="brand">BALL<span>ARENA</span></div>
     <div id="modeName">Weapon Ball Battle</div>
     <div class="acts">
+      <button id="btnPause" title="Pause / resume (Space)">❚❚ Pause</button>
+      <select id="speedSel" title="Simulation speed">
+        <option value="0.25">0.25×</option>
+        <option value="0.5">0.5×</option>
+        <option value="1" selected>1×</option>
+        <option value="1.5">1.5×</option>
+        <option value="2">2×</option>
+      </select>
       <button id="btnRand">⟳ Randomize</button>
       <button id="btnSet">⚙ Settings</button>
       <button id="btnRec" class="rec">● Record</button>
@@ -179,6 +191,7 @@ const hsl = (h, s, l, a) =>
   a == null ? `hsl(${h} ${s}% ${l}%)` : `hsla(${h} ${s}% ${l}% / ${a})`;
 
 const HUES  = [196, 348, 48, 142, 272, 22, 168, 312];
+const BALLPHOTO = [];   // one optional picture per fighter, picked by the user
 const NAMES = ['BLAZE', 'NOVA', 'FROST', 'VENOM', 'BOLT', 'ONYX', 'SOLAR', 'ECHO'];
 
 /* ------------------------------------------------------------
@@ -262,6 +275,7 @@ const S = {
   winner: null,
   runId: 0,
   speed: 1,
+  userSpeed: 1,
   winnerHue: 196,
   winT: 0,
   recording: false,
@@ -495,8 +509,24 @@ function drawBall(b, opt) {
   ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
   ctx.shadowBlur = 0;
 
-  // photo skin: the picture fills the ball
-  if (S.opts.photoBalls && PHOTO.ready && PHOTO.img) {
+  // one picture per fighter, if he gave that fighter its own
+  const bp = BALLPHOTO[b.id];
+  if (bp && bp.img) {
+    ctx.save();
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r * 0.99, 0, TAU); ctx.clip();
+    const ar2 = bp.img.width / bp.img.height;
+    let iw2 = b.r * 2, ih2 = iw2 / ar2;
+    if (ih2 < b.r * 2) { ih2 = b.r * 2; iw2 = ih2 * ar2; }
+    ctx.drawImage(bp.img, b.x - iw2 / 2, b.y - ih2 / 2, iw2, ih2);
+    ctx.fillStyle = hsl(b.hue, 100, 55, 0.10);
+    ctx.fillRect(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2);
+    ctx.restore();
+    ctx.save();
+    ctx.strokeStyle = hsl(b.hue, 100, 60);
+    ctx.lineWidth = Math.max(3, b.r * 0.13);
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r - ctx.lineWidth / 2, 0, TAU); ctx.stroke();
+    ctx.restore();
+  } else if (S.opts.photoBalls && PHOTO.ready && PHOTO.img) {
     ctx.save();
     ctx.beginPath(); ctx.arc(b.x, b.y, b.r * 0.99, 0, TAU); ctx.clip();
     // every fighter gets its own crop of the picture, so no two balls look the same
@@ -732,7 +762,7 @@ function frame(now) {
     if (S.hitStop > 0) {
       S.hitStop -= dt;
     } else {
-      acc += dt * S.slow * S.speed;
+      acc += dt * S.slow * S.speed * (S.userSpeed || 1);
       let n = 0;
       while (acc >= STEP && n < 16) { S.mode.step(STEP); acc -= STEP; n++; S.t += STEP; }
       if (n >= 16) acc = 0;
@@ -2273,6 +2303,7 @@ function buildPanel() {
     <div class="chips"><div class="chip" id="btnPhoto">Load photo…</div>
     <div class="chip" id="btnPhotoClear">Clear</div></div>
     <input type="file" id="phFile" accept="image/*" style="display:none">
+    <input type="file" id="ballFile" accept="image/*" style="display:none">
     <div style="font-size:10.5px;color:var(--dim);margin-top:7px;line-height:1.45">
       ${PHOTO.ready ? 'Drawer will draw the photo\'s own edges. Other modes can wear it on the balls.'
         : 'Drawer can draw the photo itself; balls can wear it as a skin.'}</div></div>`;
@@ -2314,9 +2345,14 @@ function buildPanel() {
 
   if (key === 'weapon' || key === 'flag') {
     const n = clamp(c.n, 2, 8);
-    html += `<div class="row"><label>Fighter names</label><div class="names">`;
+    html += `<div class="row"><label>Fighter names <span style="font-size:10px">+ photo</span></label><div class="names">`;
     for (let i = 0; i < n; i++) {
-      html += `<input type="text" data-name="${i}" maxlength="10" value="${(c.names[i] || NAMES[i])}">`;
+      const has = BALLPHOTO[i] && BALLPHOTO[i].img;
+      html += `<div style="display:flex;gap:4px;align-items:center">
+        <input type="text" data-name="${i}" maxlength="10" value="${(c.names[i] || NAMES[i])}">
+        <div class="chip" data-bphoto="${i}" title="Photo for this ball"
+          style="padding:6px 8px;${has ? 'border-color:rgba(49,209,255,.6);color:#bdefff' : ''}">${has ? '✓' : '+'}</div>
+      </div>`;
     }
     html += `</div></div>`;
   }
@@ -2379,6 +2415,7 @@ function buildPanel() {
   };
   if (bpc) bpc.onclick = () => {
     PHOTO.ready = false; PHOTO.img = null; PHOTO.name = ''; PHOTO.chain = [];
+    BALLPHOTO.length = 0;
     S.opts.photoBalls = false;
     STORE.opts = Object.assign({}, S.opts);
     saveStore(); buildPanel(); restart();
@@ -2394,6 +2431,31 @@ function buildPanel() {
       buildPanel();
     };
   });
+  panel.querySelectorAll('[data-bphoto]').forEach(ch => {
+    ch.onclick = () => {
+      pendingBall = Number(ch.dataset.bphoto);
+      const f = el('ballFile');
+      if (f) f.click();
+    };
+  });
+  const bf = el('ballFile');
+  if (bf) bf.onchange = () => {
+    const file = bf.files && bf.files[0];
+    if (!file || pendingBall < 0) return;
+    const idx = pendingBall;
+    const fr = new FileReader();
+    fr.onload = () => {
+      const im = new Image();
+      im.onload = () => {
+        BALLPHOTO[idx] = { img: im, name: file.name };
+        pendingBall = -1;
+        buildPanel();
+        restart();
+      };
+      im.src = fr.result;
+    };
+    fr.readAsDataURL(file);
+  };
   panel.querySelectorAll('[data-name]').forEach(inp => {
     inp.oninput = () => {
       const i = Number(inp.dataset.name);
@@ -2456,6 +2518,7 @@ again.onclick = () => { restart(); };
 
 /* ---------------- recording ---------------- */
 let rec = null, recChunks = [], recT0 = 0, recTick = null;
+let pendingBall = -1;
 
 function pickMime() {
   const cands = [
@@ -2515,6 +2578,20 @@ function toggleRec() {
 }
 
 /* ---------------- wiring ---------------- */
+const btnPause = el('btnPause'), speedSel = el('speedSel');
+function syncPause() {
+  btnPause.textContent = S.paused ? '▶ Play' : '❚❚ Pause';
+  btnPause.classList.toggle('on', S.paused);
+}
+btnPause.onclick = () => { S.paused = !S.paused; syncPause(); };
+speedSel.onchange = () => {
+  S.userSpeed = Number(speedSel.value) || 1;
+  try { localStorage.setItem('ballarena.speed', String(S.userSpeed)); } catch (e) {}
+};
+try {
+  const sp = Number(localStorage.getItem('ballarena.speed'));
+  if (sp && sp >= 0.25 && sp <= 2) { S.userSpeed = sp; speedSel.value = String(sp); }
+} catch (e) {}
 btnRec.onclick = toggleRec;
 btnModes.onclick = () => { home.classList.add('show'); buildHome(); };
 btnSet.onclick = () => { buildPanel(); panel.classList.toggle('show'); };
