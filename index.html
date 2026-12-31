@@ -3019,6 +3019,7 @@ const AccumulateMode = {
     this.style = this.c.style || 'bounce';
     this.trails = [];
     this.arrived = 0;
+    this.made = 0;                 // balls spawned so far, the same-point cap
     this.flash = 0;
     this.timer = 0;
     if (this.style === 'samepoint') {
@@ -3028,10 +3029,9 @@ const AccumulateMode = {
       this.B = { x: this.cx + this.R * 0.62, y: this.cy + this.R * 0.55 };
       this.balls = [];
       this.launch(1);
+    } else {
+      this.balls = [{ x: this.cx, y: this.cy, vx: 420, vy: 260, r: 22, hue: 22 }];
     }
-    this.balls = [{ x: this.cx, y: this.cy, vx: 420, vy: 260, r: 22, hue: 22 }];
-    // the same-point style starts its own way: one ball on the fixed route
-    if (this.style === 'samepoint') { this.balls = []; this.launch(1); }
     this.cap = this.c.cap;
     this.burst = false;
     this.burstT = 0;
@@ -3050,8 +3050,9 @@ const AccumulateMode = {
       this.balls.push({
         x: this.A.x + Math.cos(base + Math.PI / 2) * off, y: this.A.y + Math.sin(base + Math.PI / 2) * off,
         vx: Math.cos(a) * 320, vy: Math.sin(a) * 320,
-        r: 7, hue: (200 + this.balls.length * 6) % 360, arriving: true
+        r: 7, hue: (200 + this.made * 6) % 360, arriving: true
       });
+      this.made++;
     }
   },
 
@@ -3061,6 +3062,7 @@ const AccumulateMode = {
     if (this.flash > 0) this.flash = Math.max(0, this.flash - dt * 4);
     for (let i = 0; i < list.length; i++) {
       const b = list[i];
+      if (b.parked) continue;                 // landed: part of the crowd, not a flier
       const px = b.x, py = b.y;
       // steer toward the fixed point so every ball in a fan arrives, however
       // wide the spread was
@@ -3078,22 +3080,30 @@ const AccumulateMode = {
       if (this.trails.length > 24000) this.trails.splice(0, 4000);
       const d = Math.hypot(b.x - this.B.x, b.y - this.B.y);
       if (d < 26) {
-        // arrived: this ball is spent, a fan of new ones leaves the launch point
-        list.splice(i, 1); i--;
+        // arrived: the ball parks on the fixed point and the crowd there fills
+        // out, while a fan of new ones leaves the launch point. Parking instead
+        // of deleting keeps the finished picture full instead of a bare wire fan.
+        const rr = Math.sqrt(this.arrived + 1) * 2.7;
+        const ang = this.arrived * 2.399963;   // golden angle: even fill, no rings
+        b.x = this.B.x + Math.cos(ang) * rr;
+        b.y = this.B.y + Math.sin(ang) * rr;
+        b.vx = 0; b.vy = 0; b.parked = true;
         this.arrived++;
         this.flash = 1;
         Snd.note(this.arrived % 12, 0.05, 'triangle', 0.12, 1.4);
-        if (list.length < this.cap) this.launch(sp, 0.22);
+        if (this.made < this.cap) this.launch(Math.min(sp, this.cap - this.made), 0.22);
       }
     }
-    // the reference ends when the screen is full, not on a winner
-    if (!this.ended && list.length >= this.cap) {
+    // the reference ends when the screen is full, not on a winner: every ball
+    // has been spawned and the last one has landed, so the picture is finished
+    // instead of freezing a crowd still in the air
+    if (!this.ended && this.made >= this.cap && this.arrived >= this.made) {
       this.ended = true;
       S.shake = 8;
       Snd.note(11, 0.4, 'triangle', 0.28, 0.6);
       later(300, () => endMatch('FULL', 22));
     }
-    setStat(S.over ? '' : this.balls.length + ' balls');
+    setStat(S.over ? '' : this.made + ' balls');
   },
 
   step(dt) {
@@ -3209,7 +3219,7 @@ const AccumulateMode = {
       ctx.fillText('Will they all hit the same point?', W / 2, 92);
       ctx.fillStyle = '#31d1ff';
       ctx.font = '800 44px "Segoe UI",system-ui,sans-serif';
-      ctx.fillText('balls: ' + (this.balls.length + this.arrived * 0), W / 2, H - 96);
+      ctx.fillText('balls: ' + this.arrived, W / 2, H - 96);
       ctx.restore();
     }
     setStat(S.over ? '' : this.balls.length + (this.balls.length === 1 ? ' ball' : ' balls'));
