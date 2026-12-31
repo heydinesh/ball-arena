@@ -3907,6 +3907,246 @@ const MergeEvoMode = {
   }
 };
 /* ============================================================
+   MODE — CONNECTION RACE  (four balls claim the rim, first to 300)
+   From his reel (instagram.com/reel/DerNU9eOrQq, 54.3s): one circle on
+   black, a thin white ring, four balls bouncing inside. Every ball draws
+   a dense fan of thin rays to an arc of the rim, and the arc it holds is
+   its score. Closer to the centre = a wider arc (the reel's best-fitting
+   rule: shortest path from the centre, through the ball, to the rim
+   point). The whole disc is worth 500, first to 300 wins, a ball that
+   holds nothing is knocked out. No winner card - the round ends on 300.
+   ============================================================ */
+const RaceMode = {
+  noOverlay: true,
+  key: 'race',
+  title: 'Connection Race',
+  hue: 45,
+  defaults: { balls: 4, speed: 250, minSpan: 30, maxSpan: 270, bank: 0.058, target: 300, freeze: 1.4 },
+  subtitle() { return 'first to 300 wins'; },
+
+  init(cfg) {
+    this.c = Object.assign({}, this.defaults, cfg || {});
+    this.cx = W / 2; this.cy = H / 2; this.R = Math.min(W, H) * 0.40;
+    const pal = [40, 356, 205, 148, 285, 96];          // gold, coral, azure, emerald, violet, lime
+    const n = clamp(this.c.balls | 0, 2, 6);
+    this.balls = [];
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * TAU - Math.PI / 2 + rnd(-0.22, 0.22);
+      const d = this.R * rnd(0.35, 0.8);
+      // every ball gets its own speed and heading: four identical circles would
+      // split the rim into four equal slices and nobody would ever pull ahead
+      const sp = (this.c.speed || 250) * rnd(0.78, 1.3);
+      const dir = a + Math.PI / 2 + rnd(-0.7, 0.7);
+      this.balls.push({
+        i, hue: pal[i % pal.length],
+        x: this.cx + Math.cos(a) * d, y: this.cy + Math.sin(a) * d,
+        vx: Math.cos(dir) * sp, vy: Math.sin(dir) * sp,
+        r: 20, score: 0, span: 0, arc: 0, dead: false, zeroT: 0, flash: 0, sp0: sp
+      });
+    }
+    this.N = 360;                 // rim samples, one per degree
+    this.owner = new Int8Array(this.N).fill(-1);
+    this.ended = false;
+    this.leader = 0;
+    this.freezeT = 0;
+  },
+
+  /* ---- who owns which degree of the rim ---- */
+  assign() {
+    const N = this.N, cx = this.cx, cy = this.cy, R = this.R;
+    const live = this.balls.filter(b => !b.dead);
+    for (const b of live) {
+      b.phi = Math.atan2(b.y - cy, b.x - cx);
+      b.d = Math.hypot(b.x - cx, b.y - cy);
+      // closer to the middle holds a wider arc
+      const share = 1 - Math.min(1, b.d / R);
+      b.want = (this.c.minSpan + (this.c.maxSpan - this.c.minSpan) * share) * Math.PI / 180;
+      b.count = 0;
+    }
+    for (let k = 0; k < N; k++) {
+      const a = (k / N) * TAU;
+      const rx = cx + Math.cos(a) * R, ry = cy + Math.sin(a) * R;
+      let best = -1, bestPath = Infinity;
+      for (const b of live) {
+        // the ball's own arc window
+        let da = a - b.phi;
+        while (da > Math.PI) da -= TAU;
+        while (da < -Math.PI) da += TAU;
+        if (Math.abs(da) > b.want / 2) continue;
+        // shortest path from the centre, through the ball, out to the rim
+        const path = b.d + Math.hypot(rx - b.x, ry - b.y);
+        if (path < bestPath) { bestPath = path; best = b.i; }
+      }
+      this.owner[k] = best;
+      if (best >= 0) {
+        const b = this.balls[best];
+        b.count++;
+      }
+    }
+    for (const b of live) b.arc = b.count / N;          // share of the rim it holds
+  },
+
+  step(dt) {
+    const c = this.c;
+    if (S.over) { return; }
+    // the balls: real bounce physics inside the ring
+    for (const b of this.balls) {
+      if (b.dead) continue;
+      b.x += b.vx * dt; b.y += b.vy * dt;
+      const dx = b.x - this.cx, dy = b.y - this.cy, d = Math.hypot(dx, dy);
+      const lim = this.R - b.r;
+      if (d > lim) {
+        const nx = dx / (d || 1), ny = dy / (d || 1);
+        b.x = this.cx + nx * lim; b.y = this.cy + ny * lim;
+        const vn = b.vx * nx + b.vy * ny;
+        if (vn > 0) {
+          b.vx -= 2 * vn * nx; b.vy -= 2 * vn * ny; b.flash = 1;
+          // a touch of scatter on every bounce so the four drift apart
+          b.vx += rnd(-26, 26); b.vy += rnd(-26, 26);
+        }
+      }
+      if (b.flash > 0) b.flash = Math.max(0, b.flash - dt * 4);
+      // keep the pace honest: a ball never crawls or races
+      const sp = Math.hypot(b.vx, b.vy), want = b.sp0 || c.speed || 250;
+      if (sp > 0.01) { const k = want / sp; b.vx *= k; b.vy *= k; }
+    }
+    this.assign();
+    // banked points: what a ball holds each frame is what it earns
+    for (const b of this.balls) {
+      if (b.dead) continue;
+      b.score += b.arc * 500 * dt * (c.bank || 0.075);
+      b.span = b.arc;
+      // a ball that holds nothing at all is knocked out for the rest of the round
+      if (b.arc < 0.011) { b.zeroT += dt; } else b.zeroT = 0;
+      if (b.zeroT > 1.5) { b.dead = true; pulse(b.x, b.y, b.hue, b.r, b.r * 3, 0.5); }
+    }
+    let lead = this.balls[0];
+    for (const b of this.balls) if (b.score > lead.score) lead = b;
+    this.leader = lead.i;
+    const alive = this.balls.filter(b => !b.dead);
+    if (!this.ended && alive.length && lead.score >= (c.target || 300)) {
+      this.ended = true;
+      this.winner = lead.i;
+      S.shake = 10;
+      Snd.win();
+      pulse(lead.x, lead.y, lead.hue, lead.r, lead.r * 5, 0.9);
+      endMatch('RACE', lead.hue);
+      // freeze about a second, then the next round starts on its own
+      const rid = S.runId;
+      later(Math.round((c.freeze || 1.4) * 1000), () => {
+        if (S.runId !== rid) return;
+        startRun(); buildPanel();
+      });
+    }
+    setStat(S.over ? '' : Math.round(lead.score) + ' / ' + (c.target || 300));
+  },
+
+  draw() {
+    // black inside and out, one thin white ring: this mode brings its own scene
+    ctx.save();
+    ctx.fillStyle = '#04060a';
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = 'rgba(255,255,255,.55)';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(this.cx, this.cy, this.R, 0, TAU); ctx.stroke();
+    ctx.restore();
+
+    const N = this.N, cx = this.cx, cy = this.cy, R = this.R;
+    // the fans: thin rays, added together, recomputed every frame
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const b of this.balls) {
+      if (b.dead) continue;
+      ctx.strokeStyle = hsl(b.hue, 95, 64, 0.2);
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      for (let k = 0; k < N; k++) {
+        if (this.owner[k] !== b.i) continue;
+        const a = (k / N) * TAU;
+        ctx.moveTo(b.x, b.y);
+        ctx.lineTo(cx + Math.cos(a) * R, cy + Math.sin(a) * R);
+      }
+      ctx.stroke();
+      // a brighter core of rays near the middle of the fan
+      ctx.strokeStyle = hsl(b.hue, 100, 72, 0.16);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let k = 0; k < N; k += 3) {
+        if (this.owner[k] !== b.i) continue;
+        const a = (k / N) * TAU;
+        ctx.moveTo(b.x, b.y);
+        ctx.lineTo(cx + Math.cos(a) * R, cy + Math.sin(a) * R);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // the balls: solid discs with a bright core dot
+    for (const b of this.balls) {
+      if (b.dead) continue;
+      ctx.save();
+      // a soft bloom where the fan leaves the ball
+      const grd = ctx.createRadialGradient(b.x, b.y, b.r * 0.4, b.x, b.y, b.r * 3.4);
+      grd.addColorStop(0, hsl(b.hue, 100, 66, 0.34));
+      grd.addColorStop(1, hsl(b.hue, 100, 60, 0));
+      ctx.fillStyle = grd;
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.r * 3.4, 0, TAU); ctx.fill();
+      ctx.fillStyle = hsl(b.hue, 92, 56);
+      ctx.shadowColor = hsl(b.hue, 100, 62, 0.9);
+      ctx.shadowBlur = 22;
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = 'rgba(255,255,255,.92)';
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.r * 0.3, 0, TAU); ctx.fill();
+      ctx.restore();
+      // the tag beside the ball
+      ctx.save();
+      ctx.font = '800 15px "Segoe UI",system-ui,sans-serif';
+      ctx.textAlign = 'left';
+      const tx = b.x + b.r + 8, ty = b.y + 5;
+      ctx.fillStyle = 'rgba(6,8,12,.72)';
+      const tw = ctx.measureText(String(Math.round(b.score))).width + 10;
+      roundRect(tx - 4, ty - 13, tw, 19, 6);
+      ctx.fill();
+      ctx.fillStyle = hsl(b.hue, 95, 70);
+      ctx.fillText(String(Math.round(b.score)), tx + 1, ty + 1);
+      ctx.restore();
+    }
+
+    // title, tinted to the leader
+    const lead = this.balls[this.leader] || this.balls[0];
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = hsl(lead.hue, 90, 66);
+    ctx.font = '800 24px "Segoe UI",system-ui,sans-serif';
+    ctx.fillText('First to ' + (this.c.target || 300) + ' wins', W / 2, 62);
+    ctx.restore();
+
+    // leaderboard, top left, sorted, with a divider and the total under it
+    const rows = this.balls.slice().sort((a, b) => b.score - a.score);
+    const total = rows.reduce((s, b) => s + b.score, 0);
+    ctx.save();
+    ctx.font = '700 15px "Segoe UI",system-ui,sans-serif';
+    let y = 34;
+    for (const b of rows) {
+      ctx.globalAlpha = b.dead ? 0.35 : 1;
+      ctx.fillStyle = hsl(b.hue, 92, 58);
+      ctx.beginPath(); ctx.arc(24, y - 5, 6, 0, TAU); ctx.fill();
+      ctx.fillStyle = 'rgba(235,242,255,.92)';
+      ctx.textAlign = 'left';
+      ctx.fillText(String(Math.round(b.score)), 40, y);
+      y += 24;
+    }
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = 'rgba(255,255,255,.22)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(18, y - 14); ctx.lineTo(110, y - 14); ctx.stroke();
+    ctx.fillStyle = 'rgba(200,214,235,.8)';
+    ctx.fillText(String(Math.round(total)), 40, y + 6);
+    ctx.restore();
+  }
+};
+/* ============================================================
    MODE 7 — GHOST ESCAPE  (a ghost ball retraces an earlier path
    and webs the arena; dotted polygon walls, hazard balls)
    ============================================================ */
@@ -4994,7 +5234,8 @@ const MODES = {
   ghost: GhostMode,
   rhythmic: RhythmicMode,
   crush: CrushSplitMode,
-  merge: MergeEvoMode
+  merge: MergeEvoMode,
+  race: RaceMode
 };
 
 const META = [
@@ -5010,7 +5251,8 @@ const META = [
   { key: 'predict', group: 'Multiply', name: 'Will It Multiply?', sub: 'watch the ring - does it multiply?', tag: 'new' },
   { key: 'maze', group: 'Survival', name: 'Maze Chase', sub: 'eat, paint, dodge the ghosts', tag: 'new' },
   { key: 'crush', group: 'Multiply', name: 'Crush Split', sub: '4 machines \u00b7 a crusher splits every ball it crushes', tag: 'new' },
-  { key: 'merge', group: 'Multiply', name: 'Merge Evolution', sub: 'two of the same make the next one', tag: 'new' }
+  { key: 'merge', group: 'Multiply', name: 'Merge Evolution', sub: 'two of the same make the next one', tag: 'new' },
+  { key: 'race', group: 'Battles', name: 'Connection Race', sub: '4 balls claim the rim \u00b7 first to 300 wins', tag: 'new' }
 ];
 
 const SOON = ['Land Grab', 'Stair Push', 'Picture Reveal 3D',
@@ -5390,6 +5632,13 @@ function buildPanel() {
         ${PHOTO.ready ? 'The drawer traces this picture in its own colours.' : 'Load a picture and the drawer traces it.'}</div></div>`;
   } else if (key === 'breaker') {
     html += rowRange('Balls', 'balls', 1, 3, 1, c.balls);
+  } else if (key === 'race') {
+    html += rowRange('Balls', 'balls', 2, 6, 1, c.balls);
+    html += rowRange('Ball speed', 'speed', 120, 500, 10, c.speed);
+    html += rowRange('Narrowest span', 'minSpan', 10, 60, 5, c.minSpan, '\u00b0');
+    html += rowRange('Widest span', 'maxSpan', 120, 330, 10, c.maxSpan, '\u00b0');
+    html += rowRange('Points banked per second', 'bank', 0.03, 0.2, 0.005, c.bank);
+    html += rowRange('Win at', 'target', 150, 500, 25, c.target);
   } else if (key === 'merge') {
     html += rowRange('Pieces in the chain', 'levels', 5, 11, 1, c.levels);
     html += rowRange('Pieces poured per second', 'pour', 3, 30, 1, c.pour);
