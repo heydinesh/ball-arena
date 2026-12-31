@@ -279,10 +279,29 @@ let RNG = Math.random;          // the stream in use: seeded during init/step, p
 const RND = () => RNG();
 const rnd  = (a, b) => a + RND() * (b - a);const rint = (a, b) => Math.floor(a + RND() * (b - a + 1));
 const pick = a => a[Math.floor(RND() * a.length)];
+// scalar segment-segment test: same answer as segSeg without building four
+// arrays per call, which the flag mode does thousands of times a frame
+function segSeg2(ax, ay, bx, by, cx, cy, dx, dy) {
+  const r1x = bx - ax, r1y = by - ay, r2x = dx - cx, r2y = dy - cy;
+  const den = r1x * r2y - r1y * r2x;
+  if (Math.abs(den) < 1e-9) return false;
+  const t = ((cx - ax) * r2y - (cy - ay) * r2x) / den;
+  const u = ((cx - ax) * r1y - (cy - ay) * r1x) / den;
+  return t >= 0 && t <= 1 && u >= 0 && u <= 1;
+}
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
 const hsl = (h, s, l, a) =>
   a == null ? `hsl(${h} ${s}% ${l}%)` : `hsla(${h} ${s}% ${l}% / ${a})`;
+// cached colour strings: with hundreds of balls a frame, building the same
+// hsl() string thousands of times is real work
+const HSL_C = new Map();
+const hslc = (h, s, l) => {
+  const k = (h | 0) * 10000 + s * 100 + l;
+  let v = HSL_C.get(k);
+  if (v === undefined) { v = hsl(h, s, l); HSL_C.set(k, v); }
+  return v;
+};
 
 const HUES  = [196, 348, 48, 142, 272, 22, 168, 312];
 const BALLPHOTO = [];   // one optional picture per fighter, picked by the user
@@ -1241,7 +1260,10 @@ function drawCountdown() {
 /* ------------------------------------------------------------
    Main loop
    ------------------------------------------------------------ */
-const STEP = 1 / 120;
+// 60Hz physics: one step per frame on a healthy machine, two when a frame is
+// late. It used to be 120Hz with up to sixteen catch-up steps, which is what
+// made a heavy mode stutter instead of simply slowing a little.
+const STEP = 1 / 60;
 let acc = 0, lastT = performance.now();
 
 function frame(now) {
@@ -1263,13 +1285,16 @@ function frame(now) {
     } else {
       acc += dt * S.slow * S.speed * (S.userSpeed || 1);
       let n = 0;
-      while (acc >= STEP && n < 16) {
+      // never run more than three physics steps in one frame: when the machine
+      // falls behind, the match slows a little instead of stuttering hard
+      const maxSteps = 2;
+      while (acc >= STEP && n < maxSteps) {
         acc -= STEP; n++; S.t += STEP;
         if (S.hitStop > 0) { S.hitStop -= STEP; continue; }   // per-step, so a replay matches exactly
         RNG = S.rng || Math.random;
         try { S.mode.step(STEP); } finally { RNG = Math.random; }
       }
-      if (n >= 16) acc = 0;
+      if (n >= maxSteps) acc = 0;
     }
   }
   if (S.goT > 0) S.goT = Math.max(0, S.goT - dt);
@@ -2057,12 +2082,14 @@ const WeaponMode = {
       if (!b.alive) continue;
       drawWeapon(b);
       if (c.effect !== 'none') {
+        // two translucent circles read as a soft glow and cost far less than a
+        // radial gradient built for every ball on every frame
+        const rr = b.r * (c.effect === 'trail' ? 2.4 : 1.7);
         ctx.save();
-        const g = ctx.createRadialGradient(b.x, b.y, b.r * 0.4, b.x, b.y, b.r * (c.effect === 'trail' ? 2.4 : 1.7));
-        g.addColorStop(0, hsl(b.hue, 100, 62, 0.35));
-        g.addColorStop(1, hsl(b.hue, 100, 60, 0));
-        ctx.fillStyle = g;
-        ctx.beginPath(); ctx.arc(b.x, b.y, b.r * (c.effect === 'trail' ? 2.4 : 1.7), 0, TAU); ctx.fill();
+        ctx.fillStyle = hsl(b.hue, 100, 62, 0.10);
+        ctx.beginPath(); ctx.arc(b.x, b.y, rr, 0, TAU); ctx.fill();
+        ctx.fillStyle = hsl(b.hue, 100, 62, 0.16);
+        ctx.beginPath(); ctx.arc(b.x, b.y, rr * 0.62, 0, TAU); ctx.fill();
         ctx.restore();
       }
       if (c.shape === 'square') {
@@ -2150,9 +2177,10 @@ const WeaponMode = {
 /* ============================================================
    MODE 2 — FLAG BATTLE  (strings get cut, last one holding wins)
    ============================================================ */
-const CUTSKIP = 0.45;
+const CUTSKIP = 0.7;
 const FlagMode = {
   key: 'flag',
+  noOverlay: true,
   title: 'Flag Battle',
   hue: 48,
   // numbers taken from the reference's own Flag Battle help page:
@@ -2160,7 +2188,8 @@ const FlagMode = {
   // top speed 3x cruise, a wall bounce pins one more string
   // win: 'last' = last ball holding a string wins (our original rule);
   //      'points' = every string you cut scores, first to target wins (reference video 2)
-  defaults: { n: 3, strings: 60, cruise: 44, speedup: 1.2, top: 3, bsize: 100, arena: 312, win: 'last', target: 100 },
+  // their round runs long: slow balls, a slow speed-up and only a late drain
+  defaults: { n: 3, strings: 12, cruise: 18, speedup: 0.3, top: 3, bsize: 100, arena: 312, win: 'last', target: 100 },
   subtitle() {
     const left = this.balls ? this.balls.filter(b => b.alive).length : 0;
     if (this.c && this.c.win === 'points') return 'first to ' + (this.c.target || 100) + ' cuts wins';
@@ -2176,10 +2205,13 @@ const FlagMode = {
     this.speedMul = 1;
     // a stored value from an older build (8 or 20 strings) would end a match in seconds;
     // 60 is the reference's own default, so anything below it is a stale leftover
-    this.startStrings = clamp(this.c.strings | 0, 60, 200);
+    // the reference's own range: 8 to 16 thin strings per ball
+    this.startStrings = clamp(this.c.strings | 0, 8, 200);
     const n = clamp(this.c.n | 0, 2, 8);
     const sz = clamp((this.c.bsize == null ? 100 : this.c.bsize) / 100, 0.5, 1.3);
-    const r0 = (n <= 3 ? 54 : n <= 5 ? 44 : 36) * sz;
+    // their version: every ball the same plain size, so the strings are the
+    // only thing that reads as life
+    const r0 = 46 * sz;
     const radii = [];
     for (let i = 0; i < n; i++) radii.push(r0 * ballScale(i));
     const sp = spawnRing(n, this.cx, this.cy, spawnBoundary(this.R), radii, 0);
@@ -2198,6 +2230,7 @@ const FlagMode = {
       this.balls.push(b);
     }
     this.t = 0;
+    this.noHud = this.c.win !== 'points';    // last-one-holding has no HUD at all
     this.scores = this.balls.map(() => 0);
     this.points = this.c.win === 'points';
     this.target = clamp(this.c.target == null ? 100 : this.c.target | 0, 10, 500);
@@ -2247,9 +2280,9 @@ const FlagMode = {
     }
     // a field where nobody has gone out for a minute must still end:
     // each surviving ball loses a string a second until only one is left
-    if (this.sinceOut > 9 && this.balls.filter(x => x.alive).length > 1) {
+    if (this.sinceOut > 25 && this.balls.filter(x => x.alive).length > 1) {
       for (const b of bs) {
-        if (b.strings.some(x => x.alive) && Math.random() < dt) {
+        if (b.strings.some(x => x.alive) && Math.random() < dt / 1.5) {
           const live = b.strings.filter(x => x.alive);
           live[live.length - 1].alive = false;
           this.quiet = 0;
@@ -2280,9 +2313,11 @@ const FlagMode = {
         for (const a of bs) {
           if (a === b) continue;
           const ax0 = (a.px == null ? a.x : a.px), ay0 = (a.py == null ? a.y : a.py);
-          if (segCircle(sx, sy, px, py, a.x, a.y, a.r * 0.62)
-              || segSeg([ax0, ay0], [a.x, a.y], [sx, sy], [px, py])) {
+          // their rule: the ball must actually touch a string - sweeping past
+          // it is not a cut
+          if (segCircle(sx, sy, px, py, a.x, a.y, a.r * 0.62)) {
             s.alive = false;
+            this.cutThisFrame = true;
             if (this.points) {
               const i = this.balls.indexOf(a);
               if (i >= 0) this.scores[i] = (this.scores[i] || 0) + 1;
@@ -2290,7 +2325,8 @@ const FlagMode = {
                 later(120, () => endMatch(a.name, a.hue));
               }
             }
-            spark(lerp(sx, px, 0.5), lerp(sy, py, 0.5), b.hue, 5, 180);
+            // their rule: a touch cuts exactly one string, and the next note of
+            // the song is the only sound - no spark, no flash
             Snd.note(this.noteI = ((this.noteI | 0) + 1) % 10, 0.07, 'triangle', 0.2, 1.3);
             this.quiet = 0;
             break;
@@ -2301,12 +2337,10 @@ const FlagMode = {
         // points mode: nobody goes out, a bare ball just gets a fresh fan
         this.buildStrings(b, this.balls.length);
       } else if (b.strings.every(s => !s.alive) && b.alive) {
+        // the ball and its whole fan go in a single frame - no flash, no
+        // particles, no KO animation, exactly as the reference does it
         b.alive = false;
         this.sinceOut = 0;
-        shards(b.x, b.y, b.hue, 16, b.r);
-        pulse(b.x, b.y, b.hue, b.r, b.r * 2.6, 0.5);
-        Snd.ko();
-        S.shake = 10;
         const left = this.balls.filter(x => x.alive);
         if (left.length === 1) later(240, () => endMatch(left[0].name, left[0].hue));
       }
@@ -2340,7 +2374,7 @@ const FlagMode = {
     for (const b of this.balls) {
       if (!b.alive) continue;
       ctx.save();
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 1.1;
       for (const s of b.strings) {
         if (!s.alive) continue;
         const px = this.cx + Math.cos(s.pin) * this.R;
@@ -2352,8 +2386,20 @@ const FlagMode = {
         ctx.stroke();
       }
       ctx.restore();
-      drawBall(b, { hp: false });
-      drawName(b, this.balls, this.cx, this.cy);
+      // plain single-colour ball: no name, no health number on the canvas
+      if (this.noHud) {
+        ctx.save();
+        ctx.fillStyle = hsl(b.hue, 88, 58);
+        ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
+        ctx.restore();
+      } else {
+        drawBall(b, { hp: false });
+        drawName(b, this.balls, this.cx, this.cy);
+      }
+    }
+    if (this.noHud) {
+      // strings are the only life indicator, so the canvas carries no HUD
+      setStat(S.over ? '' : '');
     }
   }
 };
@@ -3416,7 +3462,11 @@ const MultiplyMode = {
   step(dt) {
     const list = this.balls;
     const cap = this.limit;
-    for (let i = 0; i < list.length; i++) {
+    // a saturated field is mostly visual: update half the balls per step so a
+    // 900-ball round keeps its frame rate, alternating which half
+    const stride = list.length > 400 ? 2 : 1;
+    this.parity = 1 - (this.parity || 0);
+    for (let i = this.parity; i < list.length; i += stride) {
       const b = list[i];
       b.x += b.vx * dt; b.y += b.vy * dt;
       // circle wall
@@ -3464,7 +3514,9 @@ const MultiplyMode = {
     this.budget = Math.min(60, this.budget + (1 + 0.2 * list.length) * dt);
 
     // ball-ball: grid broad phase, skipped once the field is saturated
-    if (list.length <= 900) this.collide();
+    // ball-ball collision is the expensive part: keep it while the field is
+    // readable and let the dense end of a round run without it
+    if (list.length <= 220) this.collide();
 
     if (list.length >= cap && !this.burst) {
       this.burst = true; this.burstT = 0; S.shake = 14;
@@ -3535,14 +3587,40 @@ const MultiplyMode = {
       ctx.restore();
     }
     ctx.restore();
-    // balls
-    const flat = this.balls.length > 260;
-    for (const b of this.balls) {
-      ctx.fillStyle = hsl(b.hue, 92, 66);
-      if (!flat) { ctx.shadowColor = hsl(b.hue, 100, 62); ctx.shadowBlur = 8; }
-      ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
+    // balls: one path per colour instead of a shadowed circle each - the field
+    // reaches 3,000 balls, so per-ball shadow blur and string building is what
+    // drops frames
+    const flat = this.balls.length > 120;
+    if (flat) {
+      // bucket by colour into plain arrays: one beginPath and one fill per
+      // colour instead of a Path2D object per ball every frame
+      if (!this._buckets) this._buckets = new Map();
+      const buckets = this._buckets;
+      buckets.clear();
+      for (const b of this.balls) {
+        const k = b.hue | 0;
+        let arr = buckets.get(k);
+        if (!arr) { arr = []; buckets.set(k, arr); }
+        arr.push(b);
+      }
+      for (const [k, arr] of buckets) {
+        ctx.beginPath();
+        for (let i = 0; i < arr.length; i++) {
+          const b = arr[i];
+          ctx.moveTo(b.x + b.r, b.y);
+          ctx.arc(b.x, b.y, b.r, 0, TAU);
+        }
+        ctx.fillStyle = hslc(k, 92, 66);
+        ctx.fill();
+      }
+    } else {
+      for (const b of this.balls) {
+        ctx.fillStyle = hslc(b.hue, 92, 66);
+        ctx.shadowColor = hslc(b.hue, 100, 62); ctx.shadowBlur = 8;
+        ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
+      }
+      ctx.shadowBlur = 0;
     }
-    ctx.shadowBlur = 0;
     // the count, like the reference: big number, limit under it
     ctx.save();
     ctx.textAlign = 'center';
@@ -3598,7 +3676,10 @@ const SpinnerMode = {
     const list = this.balls, cap = this.limit;
     this.budget = Math.min(24, this.budget + (0.8 + 0.12 * list.length) * dt);
     const arcs = this.arcs();
-    for (const b of list) {
+    const stride = list.length > 400 ? 2 : 1;
+    this.parity = 1 - (this.parity || 0);
+    for (let bi = this.parity; bi < list.length; bi += stride) {
+      const b = list[bi];
       b.x += b.vx * dt; b.y += b.vy * dt;
       const dx = b.x - this.cx, dy = b.y - this.cy;
       const d = Math.hypot(dx, dy) || 1;
@@ -3673,13 +3754,25 @@ const SpinnerMode = {
     ctx.fillStyle = 'rgba(230,240,255,.9)';
     ctx.beginPath(); ctx.arc(this.cx, this.cy, 10, 0, TAU); ctx.fill();
     ctx.restore();
-    const flat = this.balls.length > 260;
-    for (const b of this.balls) {
-      ctx.fillStyle = hsl(b.hue, 90, 64);
-      if (!flat) { ctx.shadowColor = hsl(b.hue, 100, 60); ctx.shadowBlur = 7; }
-      ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
+    const flat = this.balls.length > 120;
+    if (flat) {
+      const byHue = new Map();
+      for (const b of this.balls) {
+        const k = b.hue | 0;
+        let pth = byHue.get(k);
+        if (!pth) { pth = new Path2D(); byHue.set(k, pth); }
+        pth.moveTo(b.x + b.r, b.y);
+        pth.arc(b.x, b.y, b.r, 0, TAU);
+      }
+      for (const [k, pth] of byHue) { ctx.fillStyle = hslc(k, 90, 64); ctx.fill(pth); }
+    } else {
+      for (const b of this.balls) {
+        ctx.fillStyle = hslc(b.hue, 90, 64);
+        ctx.shadowColor = hslc(b.hue, 100, 60); ctx.shadowBlur = 7;
+        ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
+      }
+      ctx.shadowBlur = 0;
     }
-    ctx.shadowBlur = 0;
     ctx.save();
     ctx.textAlign = 'center';
     ctx.fillStyle = 'rgba(232,240,255,.9)';
@@ -4108,7 +4201,7 @@ function saveStore() {
 // second flag match survived a default change. Bump SETTINGS_VERSION whenever a
 // mode's numbers change so stale numbers are dropped while names, colours and
 // photos are kept.
-const SETTINGS_VERSION = 2;
+const SETTINGS_VERSION = 4;
 if (STORE._v !== SETTINGS_VERSION) {
   const keep = { opts: STORE.opts, colours: STORE.colours, sats: STORE.sats, vals: STORE.vals,
     names: STORE.names, photo: STORE.photo, format: STORE.format, text: STORE.text };
@@ -4433,7 +4526,7 @@ function buildPanel() {
     }
   } else if (key === 'flag') {
     html += rowRange('Fighters', 'n', 2, 8, 1, c.n);
-    html += rowRange('Strings per flag', 'strings', 60, 200, 1, c.strings);
+    html += rowRange('Strings per flag', 'strings', 8, 200, 1, c.strings);
     html += rowRange('Speed-up', 'speedup', 0, 30, 0.5, c.speedup, '%/s');
     html += `<div class="row"><label>Win rule<b>${c.win === 'points' ? 'first to ' + (c.target == null ? 100 : c.target) : 'last one holding'}</b></label>
       <div class="chips">
