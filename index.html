@@ -3657,6 +3657,256 @@ const CrushSplitMode = {
   }
 };
 /* ============================================================
+   MODE — MERGE EVOLUTION  (two of the same make the next one)
+   Small pieces pour into a round arena and any two of the same that
+   touch merge into the next one up the chain, bigger every time,
+   until the final form appears.
+   Reference (ballengine.app/modes/merge-evolution): pieces pour from a
+   spout, two matching pieces merge into the next, every step is
+   bigger, the spout pauses when the arena is full, and the last piece
+   in the chain never merges again - it is held, then the run ends.
+   ============================================================ */
+const MergeEvoMode = {
+  noOverlay: true,
+  key: 'merge',
+  title: 'Merge Evolution',
+  hue: 44,
+  defaults: { levels: 10, pour: 16, cap: 280, gravity: 900, growth: 1.42, holdEnd: 2.6, rest: 0.32 },
+  subtitle() { return 'two of the same make the next one'; },
+
+  init(cfg) {
+    this.c = Object.assign({}, this.defaults, cfg || {});
+    this.cx = W / 2; this.cy = H / 2 + 10; this.R = 300;
+    this.maxLv = clamp(this.c.levels | 0, 3, 11) - 1;
+    this.pieces = [];
+    this.idc = 0;
+    this.pourT = 0;
+    this.merges = 0;
+    this.biggest = 0;
+    this.ended = false;
+    this.final = null;
+    this.finalT = 0;
+    this.t = 0;
+    this.golden = [];
+    this.spoutFlash = 0;
+  },
+
+  /* the piece sizes climb the chain: each level is `growth` times the last */
+  radFor(lv) { return clamp(7.5 * Math.pow(this.c.growth || 1.42, lv), 6, this.R * 0.42); },
+  hueFor(lv) {
+    // a warm-to-cool ramp so the chain reads at a glance, and the final form
+    // sits in gold whatever the chain length
+    if (lv >= this.maxLv) return 45;
+    return (24 + lv * 34) % 360;
+  },
+  valueFor(lv) { return Math.pow(2, lv); },
+
+  addPiece(lv, x, y, vx, vy) {
+    const r = this.radFor(lv);
+    const p = { id: ++this.idc, lv, x, y, vx: vx || 0, vy: vy || 0, r,
+      hue: this.hueFor(lv), born: this.t, merging: false, spin: rnd(-1, 1) };
+    this.pieces.push(p);
+    return p;
+  },
+
+  pourOne() {
+    const r = this.radFor(0);
+    // pieces rain across the top of the bowl, not down one centre line, so the
+    // arena fills and same pieces have to find each other
+    const x = this.cx + rnd(-this.R * 0.62, this.R * 0.62);
+    const y = this.cy - Math.sqrt(Math.max(0, this.R * this.R - (x - this.cx) * (x - this.cx))) + r + 4;
+    this.addPiece(0, x, y, rnd(-50, 50), 40);
+    this.spoutFlash = 1;
+  },
+
+  /* ---- one merge: two of a kind become the next one up ---- */
+  merge(a, b) {
+    if (a.merging || b.merging) return;
+    const lv = a.lv + 1;
+    a.merging = true; b.merging = true;
+    const i = this.pieces.indexOf(a), j = this.pieces.indexOf(b);
+    if (i < 0 || j < 0) return;
+    this.pieces.splice(Math.max(i, j), 1);
+    this.pieces.splice(Math.min(i, j), 1);
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    const p = this.addPiece(lv, mx, my, (a.vx + b.vx) * 0.25, (a.vy + b.vy) * 0.25 - 40);
+    this.merges++;
+    this.biggest = Math.max(this.biggest, lv);
+    // effects scale with the merge, so small ones stay quick and late ones land
+    const big = lv >= this.maxLv - 1;
+    pulse(mx, my, p.hue, p.r * 0.7, p.r * (big ? 3.4 : 2.2), big ? 0.75 : 0.45);
+    spark(mx, my, p.hue, big ? 22 : 8, big ? 320 : 180);
+    if (big) { S.shake = Math.max(S.shake, 10); pulse(mx, my, 45, p.r, p.r * 4.2, 0.9); }
+    Snd.note(Math.min(11, 2 + lv), big ? 0.22 : 0.09, 'triangle', big ? 0.3 : 0.16, 1.1 + lv * 0.12);
+    if (lv >= this.maxLv && !this.final) {
+      this.final = p;
+      this.finalT = 0;
+      const gr = Math.min(p.r * 1.15, this.R * 0.94);
+      this.golden = [{ r: gr, a: 0 }, { r: Math.min(gr * 1.22, this.R * 0.98), a: 1.2 }, { r: Math.min(gr * 1.45, this.R * 1.0), a: 2.4 }];
+      S.shake = 16;
+      Snd.note(11, 0.5, 'triangle', 0.34, 0.5);
+    }
+  },
+
+  /* ---- physics: gravity, wall bounces, piece-piece contact ---- */
+  step(dt) {
+    this.t += dt;
+    if (this.spoutFlash > 0) this.spoutFlash = Math.max(0, this.spoutFlash - dt * 4);
+    const c = this.c;
+    const g = c.gravity == null ? 900 : c.gravity;
+
+    if (this.final) {
+      this.finalT += dt;
+      // the final form is held while the arena warms up around it
+      if (this.finalT > (c.holdEnd || 2.6) && !this.ended) {
+        this.ended = true;
+        endMatch('EVOLVED', 45);
+      }
+    }
+
+    // the spout pours small pieces and pauses when the arena is full
+    if (!this.final && this.pieces.length < (c.cap | 0)) {
+      this.pourT += dt * (c.pour || 12);
+      while (this.pourT >= 1 && this.pieces.length < (c.cap | 0)) { this.pourT -= 1; this.pourOne(); }
+    } else this.pourT = 0;
+
+    for (const p of this.pieces) {
+      p.vy += g * dt;
+      p.vx *= 0.999;
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      p.spin += p.vx * dt * 0.002;
+      // the bowl
+      const dx = p.x - this.cx, dy = p.y - this.cy, d = Math.hypot(dx, dy);
+      const lim = this.R - p.r;
+      if (d > lim) {
+        const nx = dx / (d || 1), ny = dy / (d || 1);
+        p.x = this.cx + nx * lim; p.y = this.cy + ny * lim;
+        const vn = p.vx * nx + p.vy * ny;
+        if (vn > 0) {
+          const e = c.rest == null ? 0.32 : c.rest;
+          p.vx -= (1 + e) * vn * nx; p.vy -= (1 + e) * vn * ny;
+          // a little tangential scrub so the pile settles instead of sliding
+          p.vx *= 0.94; p.vy *= 0.94;
+        }
+      }
+    }
+
+    // piece-piece contact, in a grid so a full arena stays at frame rate
+    const list = this.pieces;
+    const cell = 64, grid = new Map();
+    const key = (x, y) => (Math.floor(x / cell) + 200) * 1000 + (Math.floor(y / cell) + 200);
+    for (const p of list) {
+      const k = key(p.x, p.y);
+      let a = grid.get(k);
+      if (!a) { a = []; grid.set(k, a); }
+      a.push(p);
+    }
+    const merges = [];
+    for (const p of list) {
+      if (p.merging) continue;
+      const gx = Math.floor(p.x / cell) + 200, gy = Math.floor(p.y / cell) + 200;
+      for (let ix = -1; ix <= 1; ix++) {
+        for (let iy = -1; iy <= 1; iy++) {
+          const a = grid.get((gx + ix) * 1000 + (gy + iy));
+          if (!a) continue;
+          for (const o of a) {
+            if (o.id <= p.id || o.merging || p.merging) continue;
+            let dx = o.x - p.x, dy = o.y - p.y;
+            let d = Math.hypot(dx, dy);
+            const min = p.r + o.r;
+            if (d >= min) continue;
+            if (p.lv === o.lv && p.lv < this.maxLv) { merges.push([p, o]); continue; }
+            if (d === 0) { dx = 0.01; dy = 0; d = 0.01; }
+            const nx = dx / d, ny = dy / d, push = (min - d) * 0.5;
+            p.x -= nx * push; p.y -= ny * push;
+            o.x += nx * push; o.y += ny * push;
+            const rvn = (o.vx - p.vx) * nx + (o.vy - p.vy) * ny;
+            if (rvn < 0) {
+              const e = (c.rest == null ? 0.32 : c.rest) * 0.5;
+              const imp = -rvn * (0.5 + e);
+              p.vx -= imp * nx; p.vy -= imp * ny;
+              o.vx += imp * nx; o.vy += imp * ny;
+            }
+          }
+        }
+      }
+    }
+    for (const [a, b] of merges) this.merge(a, b);
+
+    setStat(S.over ? '' : this.pieces.length + ' pieces · ' + this.valueFor(Math.min(this.maxLv, this.biggest)) + ' best');
+  },
+
+  draw() {
+    clearBg();
+    // the arena warms up as the chain climbs
+    const warm = this.final ? 1 : Math.min(1, this.biggest / Math.max(1, this.maxLv));
+    drawArena(this.cx, this.cy, this.R, lerp(200, 44, warm), 0.55);
+
+    // the spout
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,255,255,.10)';
+    ctx.strokeStyle = hsl(this.hue, 45, 62, 0.5);
+    ctx.lineWidth = 2;
+    roundRect(this.cx - 16, this.cy - this.R - 30, 32, 34, 8);
+    ctx.fill(); ctx.stroke();
+    if (this.spoutFlash > 0) {
+      ctx.globalAlpha = this.spoutFlash * 0.7;
+      ctx.fillStyle = hsl(this.hue, 90, 70);
+      ctx.fillRect(this.cx - 5, this.cy - this.R - 2, 10, 4);
+      ctx.globalAlpha = 1;
+    }
+    ctx.restore();
+
+    // the final form sits in golden rings
+    if (this.final) {
+      ctx.save();
+      for (const g of this.golden) {
+        const a = this.finalT * 1.4 + g.a;
+        ctx.globalAlpha = 0.28 + 0.18 * Math.sin(a * 2);
+        ctx.strokeStyle = hsl(45, 95, 62);
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(this.final.x, this.final.y, g.r + Math.sin(a) * 6, 0, TAU); ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // pieces: a disc, a rim, a highlight and its number
+    ctx.save();
+    for (const p of this.pieces) {
+      const grow = Math.min(1, (this.t - p.born) / 0.12);
+      const r = p.r * (0.7 + 0.3 * grow);
+      ctx.fillStyle = hsl(p.hue, 88, 58);
+      ctx.shadowColor = hsl(p.hue, 100, 60, 0.75);
+      ctx.shadowBlur = p.r > 30 ? 22 : 12;
+      ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, TAU); ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = 'rgba(255,255,255,.35)';
+      ctx.lineWidth = Math.max(1, r * 0.07);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,.85)';
+      ctx.beginPath(); ctx.arc(p.x - r * 0.3, p.y - r * 0.34, Math.max(1.2, r * 0.16), 0, TAU); ctx.fill();
+      if (r > 13) {
+        ctx.fillStyle = 'rgba(24,10,0,.72)';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.font = '800 ' + Math.round(r * 0.82) + 'px "Segoe UI",system-ui,sans-serif';
+        ctx.fillText(String(this.valueFor(p.lv)), p.x, p.y + r * 0.04);
+      }
+    }
+    ctx.restore();
+    ctx.textBaseline = 'alphabetic';
+
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(240,246,255,.9)';
+    ctx.font = '700 22px "Segoe UI",system-ui,sans-serif';
+    ctx.fillText('Two of the same make the next one', W / 2, 92);
+    ctx.fillStyle = hsl(this.hue, 90, 66);
+    ctx.font = '800 44px "Segoe UI",system-ui,sans-serif';
+    ctx.fillText(this.valueFor(Math.min(this.maxLv, this.biggest)) + ' / ' + this.valueFor(this.maxLv), W / 2, H - 96);
+    ctx.restore();
+  }
+};
+/* ============================================================
    MODE 7 — GHOST ESCAPE  (a ghost ball retraces an earlier path
    and webs the arena; dotted polygon walls, hazard balls)
    ============================================================ */
@@ -4743,7 +4993,8 @@ const MODES = {
   maze: MazeMode,
   ghost: GhostMode,
   rhythmic: RhythmicMode,
-  crush: CrushSplitMode
+  crush: CrushSplitMode,
+  merge: MergeEvoMode
 };
 
 const META = [
@@ -4758,11 +5009,12 @@ const META = [
   { key: 'spinner', group: 'Multiply', name: 'Spinner Overflow', sub: 'one ball through the spinner fills the ring', tag: 'new' },
   { key: 'predict', group: 'Multiply', name: 'Will It Multiply?', sub: 'watch the ring - does it multiply?', tag: 'new' },
   { key: 'maze', group: 'Survival', name: 'Maze Chase', sub: 'eat, paint, dodge the ghosts', tag: 'new' },
-  { key: 'crush', group: 'Multiply', name: 'Crush Split', sub: '4 machines \u00b7 a crusher splits every ball it crushes', tag: 'new' }
+  { key: 'crush', group: 'Multiply', name: 'Crush Split', sub: '4 machines \u00b7 a crusher splits every ball it crushes', tag: 'new' },
+  { key: 'merge', group: 'Multiply', name: 'Merge Evolution', sub: 'two of the same make the next one', tag: 'new' }
 ];
 
 const SOON = ['Land Grab', 'Stair Push', 'Picture Reveal 3D',
-  'Glass Tower', 'Merge Evolution', 'Glass Rush', 'Grid Merge', 'Wave 3D',
+  'Glass Tower', 'Glass Rush', 'Grid Merge', 'Wave 3D',
   'Marble Run 3D', 'Cut Count 3D', 'Ball Crush 3D', 'Jelly 3D', 'Magnet 3D'];
 
 /* ---------------- settings store ---------------- */
@@ -5138,6 +5390,13 @@ function buildPanel() {
         ${PHOTO.ready ? 'The drawer traces this picture in its own colours.' : 'Load a picture and the drawer traces it.'}</div></div>`;
   } else if (key === 'breaker') {
     html += rowRange('Balls', 'balls', 1, 3, 1, c.balls);
+  } else if (key === 'merge') {
+    html += rowRange('Pieces in the chain', 'levels', 5, 11, 1, c.levels);
+    html += rowRange('Pieces poured per second', 'pour', 3, 30, 1, c.pour);
+    html += rowRange('Most pieces at once', 'cap', 60, 400, 10, c.cap);
+    html += rowRange('Gravity', 'gravity', 300, 1800, 50, c.gravity);
+    html += rowRange('Size growth per merge', 'growth', 1.2, 1.6, 0.02, c.growth);
+    html += rowRange('Hold the final form', 'holdEnd', 1, 5, 0.1, c.holdEnd, 's');
   } else if (key === 'crush') {
     html += rowChips('Machine', 'style', [{v:'crusher',t:'Crusher'},{v:'gear',t:'Big gear'},{v:'explode',t:'Will it explode?'},{v:'ring',t:'Closing ring'}], c.style || 'crusher');
     html += rowRange('Balls from one crushed ball', 'from', 2, 4, 1, c.from);
