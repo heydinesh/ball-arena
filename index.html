@@ -3226,6 +3226,437 @@ const AccumulateMode = {
   }
 };
 /* ============================================================
+   MODE — CRUSH SPLIT  (a machine crushes the balls, every crushed
+   ball splits into twins, the crowd doubles until it bursts)
+   styles: crusher | gear | explode | ring
+   Reference (ballengine.app/modes/crush-split): one ball in a chamber,
+   a machine crushes it, each crushed ball splits into two, three or
+   four twins, a cap keeps the frame readable, then a few slams while
+   full and one big burst. Their default run is about 25 seconds.
+   ============================================================ */
+const CrushSplitMode = {
+  noOverlay: true,
+  key: 'crush',
+  title: 'Crush Split',
+  hue: 322,
+  defaults: { style: 'crusher', from: 2, cap: 512, slamsFull: 5, in: 1.3, hold: 0.32,
+    back: 1.3, speedUp: 0.3, pop: 1, burstPower: 1, holdBurst: 0.95, genColour: true },
+  subtitle() { return 'a crusher splits every ball it crushes'; },
+
+  init(cfg) {
+    this.c = Object.assign({}, this.defaults, cfg || {});
+    this.cx = W / 2; this.cy = H / 2 + 6; this.R = 300;
+    this.style = this.c.style || 'crusher';
+    this.balls = [];
+    this.idc = 0;
+    this.gen = 0;
+    this.crushes = 0;
+    this.cycle = 0;
+    this.fullCycles = 0;
+    this.phase = 'in';
+    this.pt = 0;
+    this.t = 0;
+    this.slamFlash = 0;
+    this.ended = false;
+    this.bursting = false;
+    this.burstT = 0;
+    this.burstDur = 1.1;
+    this.ringR = this.R * 0.92;
+    this.gearA = 0;
+    this.gearKick = 0;
+    this.gap = this.R * 0.98;
+    this.slabY = this.cy - this.R - 46;
+    this.cracks = [];
+    // one ball in the chamber, exactly like the reference opens
+    this.balls.push({ id: ++this.idc, x: this.cx, y: this.cy, vx: 300, vy: 210,
+      r: this.ballR(0), hue: this.hueFor(0), safe: 0.25 });
+  },
+
+  /* the crowd gets finer as it grows: one big ball, then small ones */
+  ballR(g) { return clamp(24 / (1 + g * 0.5), 5.5, 24); },
+  hueFor(g) { return this.c.genColour === false ? this.hue : (this.hue + g * 47) % 360; },
+
+  speedFactor() {
+    const share = Math.min(1, this.balls.length / Math.max(1, this.c.cap));
+    return 1 + (this.c.speedUp || 0) * share;
+  },
+
+  /* ---- the crush: one ball in, a fan of twins out ---- */
+  crush(b) {
+    if (this.balls.length >= this.c.cap) return false;
+    const i = this.balls.indexOf(b);
+    if (i < 0) return false;
+    this.balls.splice(i, 1);
+    this.crushes++;
+    const n = clamp(this.c.from | 0, 1, 6);
+    // twins pop toward the chamber's middle so a closing ring or a press face
+    // does not instantly re-crush what it just made
+    const dx = this.cx - b.x, dy = this.cy - b.y, dd = Math.hypot(dx, dy) || 1;
+    const ox = b.x + (dx / dd) * 14, oy = b.y + (dy / dd) * 14;
+    for (let k = 0; k < n && this.balls.length < this.c.cap; k++) {
+      const a = rnd(0, TAU), sp = rnd(170, 300) * (this.c.pop || 1);
+      this.balls.push({ id: ++this.idc, x: ox + Math.cos(a) * 5, y: oy + Math.sin(a) * 5,
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        r: this.ballR(this.gen), hue: this.hueFor(this.gen), safe: 0.6 });
+    }
+    spark(b.x, b.y, b.hue, 6, 210);
+    const step = Math.min(11, Math.floor(this.balls.length / 40));
+    Snd.note(step, 0.05, 'triangle', 0.13, 1.5);
+    this.slamFlash = 1;
+    return true;
+  },
+
+  /* one slam finished: new colour for the generation, and the full-count */
+  nextCycle() {
+    this.cycle++;
+    this.gen = this.cycle;
+    if (this.style === 'explode' && this.cracks.length < 7) {
+      const a = rnd(0, TAU);
+      this.cracks.push({ a, len: rnd(40, 96) });
+    }
+    if (this.balls.length >= this.c.cap) {
+      this.fullCycles++;
+      if (this.fullCycles > (this.c.slamsFull | 0)) { this.burst(); return; }
+    } else this.fullCycles = 0;
+    if (this.t > 150) this.burst();     // a run never wanders off the clock
+  },
+
+  /* ---- physics ---- */
+  moveBalls(dt) {
+    const list = this.balls;
+    for (const b of list) {
+      if (b.safe > 0) b.safe -= dt;
+      b.x += b.vx * dt; b.y += b.vy * dt;
+      const sp = Math.hypot(b.vx, b.vy);
+      if (sp < 300) { const k = 300 / (sp || 1); b.vx *= k; b.vy *= k; }
+      else if (sp > 900) { const k = 900 / sp; b.vx *= k; b.vy *= k; }
+      if (this.style === 'ring' && !this.bursting) {
+        const dx = b.x - this.cx, dy = b.y - this.cy, d = Math.hypot(dx, dy) || 1;
+        const lim = Math.max(20, this.ringR - b.r);
+        if (d > lim) {
+          const nx = dx / d, ny = dy / d;
+          b.x = this.cx + nx * lim; b.y = this.cy + ny * lim;
+          const vn = b.vx * nx + b.vy * ny;
+          if (vn > 0) { b.vx -= 2 * vn * nx; b.vy -= 2 * vn * ny; }
+        }
+      }
+      if (this.style === 'gear' && !this.bursting) {
+        // the gear body is solid: balls ride its rim, never inside it
+        const gearR = this.R * 0.5;
+        const dx = b.x - this.cx, dy = b.y - this.cy, d = Math.hypot(dx, dy) || 1;
+        if (d < gearR + b.r) {
+          const nx = dx / d, ny = dy / d;
+          b.x = this.cx + nx * (gearR + b.r); b.y = this.cy + ny * (gearR + b.r);
+          const vn = b.vx * nx + b.vy * ny;
+          if (vn < 0) { b.vx -= 2 * vn * nx; b.vy -= 2 * vn * ny; }
+        }
+      }
+      if (!this.bursting) {
+        bounceArena(b, this.cx, this.cy, this.R, 1, (bb) => {
+          if (Math.hypot(bb.vx, bb.vy) > 380) spark(bb.x, bb.y, bb.hue, 2, 90);
+        });
+      }
+    }
+    if (!this.bursting) this.collide(list);
+  },
+
+  /* a light grid keeps a 512-ball crowd from piling into one blob */
+  collide(list) {
+    const n = list.length;
+    if (n < 2) return;
+    const cell = 30, grid = new Map();
+    for (const b of list) {
+      const k = (Math.floor(b.x / cell) + 200) * 1000 + (Math.floor(b.y / cell) + 200);
+      let a = grid.get(k);
+      if (!a) { a = []; grid.set(k, a); }
+      a.push(b);
+    }
+    for (const b of list) {
+      const gx = Math.floor(b.x / cell) + 200, gy = Math.floor(b.y / cell) + 200;
+      for (let ix = -1; ix <= 1; ix++) {
+        for (let iy = -1; iy <= 1; iy++) {
+          const a = grid.get((gx + ix) * 1000 + (gy + iy));
+          if (!a) continue;
+          for (const o of a) {
+            if (o.id <= b.id) continue;
+            let dx = o.x - b.x, dy = o.y - b.y;
+            let d = Math.hypot(dx, dy);
+            const min = b.r + o.r;
+            if (d >= min || d === 0) continue;
+            const nx = dx / d, ny = dy / d, push = (min - d) / 2;
+            b.x -= nx * push; b.y -= ny * push;
+            o.x += nx * push; o.y += ny * push;
+            const rvn = (o.vx - b.vx) * nx + (o.vy - b.vy) * ny;
+            if (rvn < 0) {
+              const imp = -rvn * 0.86;
+              b.vx -= imp * nx; b.vy -= imp * ny;
+              o.vx += imp * nx; o.vy += imp * ny;
+            }
+          }
+        }
+      }
+    }
+  },
+
+  /* ---- styles ---- */
+  stepCrusher(dt) {
+    const c = this.c, sp = this.speedFactor();
+    const inT = c.in / sp, backT = c.back / sp;
+    const topY = this.cy - this.R - 46, landY = this.cy + this.R * 0.66;
+    this.pt += dt;
+    if (this.phase === 'in') {
+      const u = Math.min(1, this.pt / inT);
+      this.slabY = lerp(topY, landY, u * u);
+      if (u >= 1) { this.phase = 'hold'; this.pt = 0; Snd.hit(0); S.shake = Math.max(S.shake, 5); }
+    } else if (this.phase === 'hold') {
+      this.slabY = landY;
+      if (this.pt >= c.hold) { this.phase = 'back'; this.pt = 0; }
+    } else {
+      const u = Math.min(1, this.pt / backT);
+      this.slabY = lerp(landY, topY, u * u);
+      if (u >= 1) { this.phase = 'in'; this.pt = 0; this.nextCycle(); }
+    }
+    const face = this.slabY + 27;          // the slab's lower face
+    for (const b of this.balls.slice()) {
+      if (b.safe > 0) continue;
+      if (b.y + b.r > face - 8 && b.y - b.r < face + 34 && Math.abs(b.x - this.cx) < this.R * 0.94) {
+        this.crush(b);
+      }
+    }
+  },
+
+  stepGear(dt) {
+    const teeth = 12;
+    this.gearA += dt * (0.85 + 0.7 * (this.balls.length / Math.max(1, this.c.cap)));
+    const gearR = this.R * 0.5, tip = gearR + 34;
+    if (this.gearKick > 0) this.gearKick = Math.max(0, this.gearKick - dt * 4);
+    const stepAng = TAU / teeth;
+    for (const b of this.balls.slice()) {
+      if (b.safe > 0) continue;
+      const dx = b.x - this.cx, dy = b.y - this.cy, d = Math.hypot(dx, dy) || 1;
+      if (d > tip + b.r + 10) continue;
+      const ang = Math.atan2(dy, dx);
+      let rel = ((ang - this.gearA) % stepAng + stepAng) % stepAng;
+      rel = Math.min(rel, stepAng - rel);
+      if (rel * d < b.r + 10) { this.crush(b); this.gearKick = 1; }
+    }
+    this.pt += dt;
+    if (this.pt > 2.4 / this.speedFactor()) { this.pt = 0; this.nextCycle(); }
+  },
+
+  stepExplode(dt) {
+    const c = this.c, sp = this.speedFactor();
+    const inT = c.in / sp, backT = c.back / sp;
+    const open = this.R * 0.98, shut = this.R * 0.15;
+    this.pt += dt;
+    if (this.phase === 'in') {
+      const u = Math.min(1, this.pt / inT);
+      this.gap = lerp(open, shut, u * u);
+      if (u >= 1) { this.phase = 'hold'; this.pt = 0; Snd.hit(0); S.shake = Math.max(S.shake, 7); }
+    } else if (this.phase === 'hold') {
+      this.gap = shut;
+      if (this.pt >= c.hold + 0.2) { this.phase = 'back'; this.pt = 0; }
+    } else {
+      const u = Math.min(1, this.pt / backT);
+      this.gap = lerp(shut, open, u * u);
+      if (u >= 1) { this.phase = 'in'; this.pt = 0; this.nextCycle(); }
+    }
+    for (const b of this.balls.slice()) {
+      if (b.safe > 0) continue;
+      const ax = Math.abs(b.x - this.cx);
+      if (Math.abs(ax - this.gap) < b.r + 14 && Math.abs(b.y - this.cy) < this.R) this.crush(b);
+    }
+  },
+
+  stepRing(dt) {
+    this.pt += dt;
+    const stepT = 2.0 / this.speedFactor();
+    if (this.pt > stepT) {
+      this.pt = 0;
+      this.ringR = Math.max(this.R * 0.2, this.ringR * 0.9);
+      this.nextCycle();
+    }
+    for (const b of this.balls.slice()) {
+      if (b.safe > 0) continue;
+      const d = Math.hypot(b.x - this.cx, b.y - this.cy);
+      if (d > this.ringR - b.r) this.crush(b);
+    }
+  },
+
+  /* ---- the burst: the payoff every style builds to ---- */
+  burst() {
+    if (this.bursting || this.ended) return;
+    this.bursting = true;
+    this.burstT = 0;
+    this.burstDur = this.c.holdBurst || 1.1;
+    const big = this.style === 'explode';
+    S.shake = big ? 28 : 18;
+    pulse(this.cx, this.cy, this.hue, 16, this.R * 1.7, 0.85);
+    if (big) pulse(this.cx, this.cy, 52, 6, this.R * 2.3, 1.15);
+    for (const b of this.balls) {
+      const a = Math.atan2(b.y - this.cy, b.x - this.cx) + rnd(-0.28, 0.28);
+      const sp = rnd(330, 760) * (this.c.burstPower || 1);
+      b.vx = Math.cos(a) * sp; b.vy = Math.sin(a) * sp;
+      b.burst = true;
+    }
+    // the shell gives way too: shards off the rim, so the burst reads as the
+    // chamber breaking and not just the balls leaving
+    for (let i = 0; i < 26; i++) {
+      const a = rnd(0, TAU);
+      shards(this.cx + Math.cos(a) * this.R, this.cy + Math.sin(a) * this.R, this.hue, 3, 14);
+    }
+    Snd.note(11, 0.55, 'sawtooth', 0.3, 0.4);
+    if (Snd.ko) Snd.ko();
+    this.slamFlash = 1;
+  },
+
+  stepBurst(dt) {
+    this.burstT += dt;
+    for (const b of this.balls) {
+      b.x += b.vx * dt; b.y += b.vy * dt;
+      b.vx *= 0.994; b.vy *= 0.994;
+    }
+    if (this.burstT > this.burstDur && !this.ended) {
+      this.ended = true;
+      endMatch(this.style === 'explode' ? 'BOOM' : 'BURST', this.hue);
+    }
+  },
+
+  step(dt) {
+    this.t += dt;
+    if (this.slamFlash > 0) this.slamFlash = Math.max(0, this.slamFlash - dt * 5);
+    if (this.bursting) { this.stepBurst(dt); setStat(S.over ? '' : this.balls.length + ' balls'); return; }
+    this.moveBalls(dt);
+    if (this.style === 'crusher') this.stepCrusher(dt);
+    else if (this.style === 'gear') this.stepGear(dt);
+    else if (this.style === 'explode') this.stepExplode(dt);
+    else this.stepRing(dt);
+    setStat(S.over ? '' : this.balls.length + ' balls');
+  },
+
+  /* ---- drawing ---- */
+  drawCrusher() {
+    const w = this.R * 1.9, h = 54;
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,255,255,.08)';
+    ctx.strokeStyle = hsl(this.hue, 40, 60, 0.35);
+    ctx.lineWidth = 2;
+    roundRect(this.cx - w / 2, this.slabY - h / 2, w, h, 8);
+    ctx.fill(); ctx.stroke();
+    // the face that does the crushing
+    ctx.fillStyle = hsl(this.hue, 90, 66, 0.9);
+    ctx.shadowColor = hsl(this.hue, 100, 60, 0.8);
+    ctx.shadowBlur = 16;
+    ctx.fillRect(this.cx - w / 2 + 6, this.slabY + h / 2 - 5, w - 12, 5);
+    ctx.restore();
+  },
+
+  drawGear() {
+    const gearR = this.R * 0.5, teeth = 12;
+    ctx.save();
+    ctx.translate(this.cx, this.cy);
+    ctx.rotate(this.gearA);
+    ctx.fillStyle = 'rgba(255,255,255,.07)';
+    ctx.strokeStyle = hsl(this.hue, 45, 62, 0.5);
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, 0, gearR, 0, TAU); ctx.fill(); ctx.stroke();
+    for (let i = 0; i < teeth; i++) {
+      const a = (i / teeth) * TAU;
+      ctx.save(); ctx.rotate(a);
+      ctx.fillStyle = this.gearKick > 0.5 ? hsl(this.hue, 95, 70, 0.95) : hsl(this.hue, 55, 58, 0.75);
+      ctx.fillRect(gearR - 4, -13, 34, 26);
+      ctx.restore();
+    }
+    ctx.restore();
+    ctx.save();
+    ctx.fillStyle = hsl(this.hue, 70, 55, 0.35);
+    ctx.beginPath(); ctx.arc(this.cx, this.cy, gearR * 0.3, 0, TAU); ctx.fill();
+    ctx.restore();
+  },
+
+  drawExplode() {
+    const h = this.R * 1.9, t = 34;
+    for (const s of [-1, 1]) {
+      const x = this.cx + s * this.gap;
+      ctx.save();
+      ctx.fillStyle = 'rgba(255,255,255,.09)';
+      ctx.strokeStyle = hsl(this.hue, 45, 62, 0.45);
+      ctx.lineWidth = 2;
+      roundRect(s < 0 ? x - t : x, this.cy - h / 2, t, h, 7);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = hsl(this.hue, 90, 66, 0.9);
+      ctx.shadowColor = hsl(this.hue, 100, 60, 0.8);
+      ctx.shadowBlur = 14;
+      ctx.fillRect(s < 0 ? x - 5 : x, this.cy - h / 2 + 6, 5, h - 12);
+      ctx.restore();
+    }
+    // pressure cracks on the shell
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,255,255,.35)';
+    ctx.lineWidth = 1.6;
+    for (const cr of this.cracks) {
+      ctx.beginPath();
+      ctx.moveTo(this.cx + Math.cos(cr.a) * this.R, this.cy + Math.sin(cr.a) * this.R);
+      ctx.lineTo(this.cx + Math.cos(cr.a) * (this.R - cr.len), this.cy + Math.sin(cr.a) * (this.R - cr.len));
+      ctx.stroke();
+    }
+    ctx.restore();
+  },
+
+  drawRing() {
+    ctx.save();
+    ctx.strokeStyle = hsl(this.hue, 85, 64, 0.95);
+    ctx.shadowColor = hsl(this.hue, 100, 60, 0.8);
+    ctx.shadowBlur = 18;
+    ctx.lineWidth = 9;
+    ctx.beginPath(); ctx.arc(this.cx, this.cy, Math.max(18, this.ringR), 0, TAU); ctx.stroke();
+    ctx.restore();
+  },
+
+  draw() {
+    clearBg();
+    drawArena(this.cx, this.cy, this.R, this.hue, 0.55);
+    if (this.style === 'crusher') this.drawCrusher();
+    else if (this.style === 'gear') this.drawGear();
+    else if (this.style === 'explode') this.drawExplode();
+    else this.drawRing();
+    ctx.save();
+    const flat = this.balls.length > 220;
+    for (const b of this.balls) {
+      ctx.fillStyle = hsl(b.hue, 92, 63);
+      if (!flat) { ctx.shadowColor = hsl(b.hue, 100, 60); ctx.shadowBlur = 8; }
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
+    }
+    ctx.restore();
+    if (this.slamFlash > 0.6) {
+      ctx.save();
+      ctx.globalAlpha = (this.slamFlash - 0.6) * 0.5;
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(this.cx, this.cy, this.R, 0, TAU); ctx.stroke();
+      ctx.restore();
+    }
+    ctx.save();
+    ctx.textAlign = 'center';
+    if (this.style === 'explode') {
+      ctx.fillStyle = 'rgba(240,246,255,.9)';
+      ctx.font = '700 22px "Segoe UI",system-ui,sans-serif';
+      ctx.fillText('Will it explode?', W / 2, 92);
+    }
+    ctx.globalAlpha = this.bursting ? 0.5 : 1;      // the crowd flies over it
+    ctx.fillStyle = hsl(this.hue, 90, 66);
+    ctx.font = '800 44px "Segoe UI",system-ui,sans-serif';
+    ctx.fillText('balls: ' + this.balls.length, W / 2, H - 96);
+    ctx.restore();
+    if (this.bursting && this.burstT < 0.14) {
+      ctx.save();
+      ctx.globalAlpha = (1 - this.burstT / 0.14) * 0.75;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, W, H);
+      ctx.restore();
+    }
+  }
+};
+/* ============================================================
    MODE 7 — GHOST ESCAPE  (a ghost ball retraces an earlier path
    and webs the arena; dotted polygon walls, hazard balls)
    ============================================================ */
@@ -4311,7 +4742,8 @@ const MODES = {
   predict: PredictMode,
   maze: MazeMode,
   ghost: GhostMode,
-  rhythmic: RhythmicMode
+  rhythmic: RhythmicMode,
+  crush: CrushSplitMode
 };
 
 const META = [
@@ -4325,10 +4757,11 @@ const META = [
   { key: 'multiply', group: 'Multiply', name: 'Ball Multiply', sub: 'paddle hits multiply one ball to the limit', tag: 'new' },
   { key: 'spinner', group: 'Multiply', name: 'Spinner Overflow', sub: 'one ball through the spinner fills the ring', tag: 'new' },
   { key: 'predict', group: 'Multiply', name: 'Will It Multiply?', sub: 'watch the ring - does it multiply?', tag: 'new' },
-  { key: 'maze', group: 'Survival', name: 'Maze Chase', sub: 'eat, paint, dodge the ghosts', tag: 'new' }
+  { key: 'maze', group: 'Survival', name: 'Maze Chase', sub: 'eat, paint, dodge the ghosts', tag: 'new' },
+  { key: 'crush', group: 'Multiply', name: 'Crush Split', sub: '4 machines \u00b7 a crusher splits every ball it crushes', tag: 'new' }
 ];
 
-const SOON = ['Crush Split', 'Land Grab', 'Stair Push', 'Picture Reveal 3D',
+const SOON = ['Land Grab', 'Stair Push', 'Picture Reveal 3D',
   'Glass Tower', 'Merge Evolution', 'Glass Rush', 'Grid Merge', 'Wave 3D',
   'Marble Run 3D', 'Cut Count 3D', 'Ball Crush 3D', 'Jelly 3D', 'Magnet 3D'];
 
@@ -4705,6 +5138,17 @@ function buildPanel() {
         ${PHOTO.ready ? 'The drawer traces this picture in its own colours.' : 'Load a picture and the drawer traces it.'}</div></div>`;
   } else if (key === 'breaker') {
     html += rowRange('Balls', 'balls', 1, 3, 1, c.balls);
+  } else if (key === 'crush') {
+    html += rowChips('Machine', 'style', [{v:'crusher',t:'Crusher'},{v:'gear',t:'Big gear'},{v:'explode',t:'Will it explode?'},{v:'ring',t:'Closing ring'}], c.style || 'crusher');
+    html += rowRange('Balls from one crushed ball', 'from', 2, 4, 1, c.from);
+    html += rowRange('Most balls at once', 'cap', 200, 1200, 50, c.cap);
+    html += rowRange('Slams while full', 'slamsFull', 0, 8, 1, c.slamsFull);
+    html += rowRange('Way in', 'in', 0.4, 2, 0.05, c.in, 's');
+    html += rowRange('Hold when it lands', 'hold', 0.1, 0.9, 0.05, c.hold, 's');
+    html += rowRange('Way back', 'back', 0.4, 2, 0.05, c.back, 's');
+    html += rowRange('Speed-up to the burst', 'speedUp', 0, 1, 0.05, c.speedUp);
+    html += rowRange('Burst power', 'burstPower', 0.5, 2, 0.05, c.burstPower);
+    html += rowRange('Hold on the burst', 'holdBurst', 0.4, 2.5, 0.1, c.holdBurst, 's');
   } else if (key === 'accumulate') {
     html += rowChips('Style', 'style', [{v:'bounce',t:'Bounce split'},{v:'samepoint',t:'Same point'},{v:'timer',t:'Timer'},{v:'burst',t:'Burst'}], c.style || 'bounce');
     html += rowRange('Crowd size', 'cap', 200, 1500, 50, c.cap);
