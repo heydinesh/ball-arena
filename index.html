@@ -3007,13 +3007,31 @@ const AccumulateMode = {
   key: 'accumulate',
   title: 'Accumulate Mode',
   hue: 22,
-  defaults: { cap: 700 },
+  // style: 'bounce' = a wall bounce makes twins (ours), 'samepoint' = one fixed
+  // route, every arrival spawns a fan on the same line (reference reel 4),
+  // 'timer' = a new ball every so often, 'burst' = a fan every couple of seconds
+  defaults: { cap: 512, style: 'bounce', spawn: 2, rule: '' },
   subtitle() { return 'one ball becomes a crowd'; },
 
   init(cfg) {
     this.c = Object.assign({}, this.defaults, cfg || {});
     this.cx = W / 2; this.cy = H / 2 + 20; this.R = 310;
+    this.style = this.c.style || 'bounce';
+    this.trails = [];
+    this.arrived = 0;
+    this.flash = 0;
+    this.timer = 0;
+    if (this.style === 'samepoint') {
+      // one fixed launch point and one fixed target: every arrival spawns the
+      // next fan on the same route
+      this.A = { x: this.cx - this.R * 0.62, y: this.cy - this.R * 0.55 };
+      this.B = { x: this.cx + this.R * 0.62, y: this.cy + this.R * 0.55 };
+      this.balls = [];
+      this.launch(1);
+    }
     this.balls = [{ x: this.cx, y: this.cy, vx: 420, vy: 260, r: 22, hue: 22 }];
+    // the same-point style starts its own way: one ball on the fixed route
+    if (this.style === 'samepoint') { this.balls = []; this.launch(1); }
     this.cap = this.c.cap;
     this.burst = false;
     this.burstT = 0;
@@ -3021,8 +3039,86 @@ const AccumulateMode = {
     this.noteI = 0;
   },
 
-  step(dt) {
+  launch(n, spread) {
+    const sp = this.c.spawn == null ? 16 : clamp(this.c.spawn | 0, 1, 40);
+    for (let i = 0; i < n; i++) {
+      const base = Math.atan2(this.B.y - this.A.y, this.B.x - this.A.x);
+      const a = base + rnd(-(spread || 0.05), spread || 0.05);
+      // start the fan slightly apart along the perpendicular so the trails
+      // spread into a mesh instead of stacking on one line
+      const off = rnd(-9, 9);
+      this.balls.push({
+        x: this.A.x + Math.cos(base + Math.PI / 2) * off, y: this.A.y + Math.sin(base + Math.PI / 2) * off,
+        vx: Math.cos(a) * 320, vy: Math.sin(a) * 320,
+        r: 7, hue: (200 + this.balls.length * 6) % 360, arriving: true
+      });
+    }
+  },
+
+  stepSamePoint(dt) {
     const list = this.balls;
+    const sp = this.c.spawn == null ? 16 : clamp(this.c.spawn | 0, 1, 40);
+    if (this.flash > 0) this.flash = Math.max(0, this.flash - dt * 4);
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      const px = b.x, py = b.y;
+      // steer toward the fixed point so every ball in a fan arrives, however
+      // wide the spread was
+      // only steer on the last stretch: the paths stay straight and fan out,
+      // then every one of them lands on the fixed point
+      const near = Math.hypot(b.x - this.B.x, b.y - this.B.y);
+      if (near < 150) {
+        const aim = Math.atan2(this.B.y - b.y, this.B.x - b.x);
+        const k = Math.min(1, dt * 10);
+        b.vx += (Math.cos(aim) * 340 - b.vx) * k;
+        b.vy += (Math.sin(aim) * 340 - b.vy) * k;
+      }
+      b.x += b.vx * dt; b.y += b.vy * dt;
+      this.trails.push(px, py, b.x, b.y);
+      if (this.trails.length > 24000) this.trails.splice(0, 4000);
+      const d = Math.hypot(b.x - this.B.x, b.y - this.B.y);
+      if (d < 26) {
+        // arrived: this ball is spent, a fan of new ones leaves the launch point
+        list.splice(i, 1); i--;
+        this.arrived++;
+        this.flash = 1;
+        Snd.note(this.arrived % 12, 0.05, 'triangle', 0.12, 1.4);
+        if (list.length < this.cap) this.launch(sp, 0.22);
+      }
+    }
+    // the reference ends when the screen is full, not on a winner
+    if (!this.ended && list.length >= this.cap) {
+      this.ended = true;
+      S.shake = 8;
+      Snd.note(11, 0.4, 'triangle', 0.28, 0.6);
+      later(300, () => endMatch('FULL', 22));
+    }
+    setStat(S.over ? '' : this.balls.length + ' balls');
+  },
+
+  step(dt) {
+    if (this.style === 'samepoint') return this.stepSamePoint(dt);
+    const list = this.balls;
+    if (this.style === 'timer') {
+      this.timer += dt;
+      const every = this.c.spawnEvery || 0.35;
+      while (this.timer > every && list.length < this.cap) {
+        this.timer -= every;
+        list.push({ x: this.cx + rnd(-120, 120), y: this.cy + rnd(-120, 120),
+          vx: rnd(-320, 320), vy: rnd(-320, 320), r: 14, hue: (22 + list.length * 4) % 360 });
+      }
+    }
+    if (this.style === 'burst') {
+      this.timer += dt;
+      if (this.timer > 2 && list.length < this.cap) {
+        this.timer = 0;
+        for (let k = 0; k < 10 && list.length < this.cap; k++) {
+          list.push({ x: this.cx + rnd(-160, 160), y: this.cy + rnd(-160, 160),
+            vx: rnd(-340, 340), vy: rnd(-340, 340), r: 13, hue: (22 + list.length * 5) % 360 });
+        }
+        Snd.note(7, 0.1, 'triangle', 0.16);
+      }
+    }
     for (let i = 0; i < list.length; i++) {
       const b = list[i];
       b.x += b.vx * dt; b.y += b.vy * dt;
@@ -3071,6 +3167,32 @@ const AccumulateMode = {
   draw() {
     clearBg();
     drawArena(this.cx, this.cy, this.R, 22, 0.6);
+    if (this.style === 'samepoint') {
+      // trails never fade: the payoff is the mesh they draw
+      ctx.save();
+      ctx.lineWidth = 1;
+      for (let i = 0; i < this.trails.length; i += 4) {
+        ctx.strokeStyle = 'rgba(120,200,255,.35)';
+        ctx.beginPath();
+        ctx.moveTo(this.trails[i], this.trails[i + 1]);
+        ctx.lineTo(this.trails[i + 2], this.trails[i + 3]);
+        ctx.stroke();
+      }
+      ctx.restore();
+      if (this.flash > 0) {
+        ctx.save();
+        ctx.globalAlpha = this.flash * 0.5;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath(); ctx.arc(this.B.x, this.B.y, 34, 0, TAU); ctx.fill();
+        ctx.restore();
+      }
+      ctx.save();
+      ctx.fillStyle = 'rgba(255,255,255,.9)';
+      ctx.beginPath(); ctx.arc(this.A.x, this.A.y, 9, 0, TAU); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(this.B.x, this.B.y, 22, 0, TAU); ctx.stroke();
+      ctx.restore();
+    }
     ctx.save();
     const flat = this.balls.length > 220;
     for (const b of this.balls) {
@@ -3079,6 +3201,17 @@ const AccumulateMode = {
       ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
     }
     ctx.restore();
+    if (this.style === 'samepoint') {
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(240,246,255,.9)';
+      ctx.font = '700 22px "Segoe UI",system-ui,sans-serif';
+      ctx.fillText('Will they all hit the same point?', W / 2, 92);
+      ctx.fillStyle = '#31d1ff';
+      ctx.font = '800 44px "Segoe UI",system-ui,sans-serif';
+      ctx.fillText('balls: ' + (this.balls.length + this.arrived * 0), W / 2, H - 96);
+      ctx.restore();
+    }
     setStat(S.over ? '' : this.balls.length + (this.balls.length === 1 ? ' ball' : ' balls'));
   }
 };
@@ -4563,7 +4696,10 @@ function buildPanel() {
   } else if (key === 'breaker') {
     html += rowRange('Balls', 'balls', 1, 3, 1, c.balls);
   } else if (key === 'accumulate') {
+    html += rowChips('Style', 'style', [{v:'bounce',t:'Bounce split'},{v:'samepoint',t:'Same point'},{v:'timer',t:'Timer'},{v:'burst',t:'Burst'}], c.style || 'bounce');
     html += rowRange('Crowd size', 'cap', 200, 1500, 50, c.cap);
+    if (c.style === 'samepoint') html += rowRange('New balls per arrival', 'spawn', 2, 40, 1, c.spawn == null ? 2 : c.spawn);
+    if (c.style === 'timer') html += rowRange('One new ball every', 'spawnEvery', 0.1, 2, 0.05, c.spawnEvery || 0.35, 's');
   } else if (key === 'multiply') {
     html += rowRange('Limit', 'limit', 300, 3000, 100, c.limit);
     html += rowRange('Balls per hit', 'spawn', 1, 6, 1, c.spawn);
