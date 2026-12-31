@@ -1670,13 +1670,24 @@ function endMatch(name, hue) {
    styles: growing | pickups | orbit
    ============================================================ */
 const WKINDS = ['blade', 'axe', 'hammer', 'spear'];
+// weapon sets from their spec: pickups draw from the chosen set
+const WEAPON_SETS = {
+  Medieval: ['blade', 'axe', 'hammer', 'spear'],
+  Modern: ['gun', 'gun', 'blade'],
+  Ninja: ['blade', 'spear', 'axe'],
+  Everything: ['blade', 'axe', 'hammer', 'spear', 'gun']
+};
 
 const WeaponMode = {
   key: 'weapon',
   title: 'Weapon Ball Battle',
   hue: 196,
   defaults: { style: 'growing', n: 4, hp: 200, dmg: 10, spin: 180, wlen: 108, inv: 380,
-    knock: 290, aggr: 0, pickInt: 1.2, pickMax: 3, fx: true, shatter: true, pace: 1 },
+    knock: 290, aggr: 0, pickInt: 1.2, pickMax: 3, fx: true, shatter: true, pace: 1,
+    // the reference's own basics: match type, hero strength, hearts, weapon pool,
+    // win hold and the cinematic finisher
+    match: 'ffa', enemies: 4, hero: 100, winhold: 4.5, hearts: true,
+    wset: 'Medieval', fxInt: 100, cine: true, shape: 'circle', effect: 'glow' },
   styleName() {
     return this.c.style === 'growing' ? 'Growing weapons'
       : this.c.style === 'pickups' ? 'Pickups' : 'Orbit';
@@ -1725,7 +1736,20 @@ const WeaponMode = {
       }
       this.balls.push(b);
     }
+    // match type: 1 vs many gives the first ball a bigger, stronger hero;
+    // two teams split the field so team-mates never hurt each other
+    if (c.match === 'hero') {
+      const h = this.balls[0];
+      const boost = clamp((c.hero == null ? 100 : c.hero) / 100, 0.5, 2);
+      h.r *= 1.28; h.r0 *= 1.28; h.m = h.r * h.r;
+      h.maxHp = Math.round(h.maxHp * boost); h.hp = h.maxHp;
+      h.wdmg *= 1 + (boost - 1) * 0.5;
+      h.isHero = true;
+      for (let i = 1; i < this.balls.length; i++) this.balls[i].isEnemy = true;
+    }
+    if (c.match === 'teams') this.balls.forEach((b, i) => { b.team = i % 2; });
     if (c.style === 'pickups') { this.spawnPickup(); this.spawnPickup(); }
+    this.winner = null; this.winAt = 0; this.cine = null;
     this.t = 0;
     this.quiet = 0;
     this.baseR = this.R;
@@ -1733,7 +1757,7 @@ const WeaponMode = {
   },
 
   spawnPickup() {
-    const kind = pick(['blade', 'axe', 'hammer', 'gun']);
+    const kind = pick(WEAPON_SETS[this.c.wset] || WEAPON_SETS.Medieval);
     const lim = spawnBoundary(this.R);
     let px = 0, py = 0;
     for (let tries = 0; tries < 40; tries++) {
@@ -1760,6 +1784,7 @@ const WeaponMode = {
 
   damage(att, tgt, amount) {
     if (!tgt.alive || tgt.inv > 0) return false;
+    if (this.c.match === 'teams' && att.team != null && att.team === tgt.team) return false;
     this.quiet = 0;
     const dmg = amount;
     tgt.hp -= dmg;
@@ -1774,9 +1799,10 @@ const WeaponMode = {
     const ts = Math.hypot(tgt.vx, tgt.vy);
     if (ts > 950) { tgt.vx *= 950 / ts; tgt.vy *= 950 / ts; }
     if (this.c.fx !== false) {
-      S.hitStop = Math.max(S.hitStop, 0.055);
-      S.shake = Math.max(S.shake, 9);
-      spark(tgt.x - nx / d * tgt.r * 0.6, tgt.y - ny / d * tgt.r * 0.6, tgt.hue, 9, 300);
+      const fxi = clamp((this.c.fxInt == null ? 100 : this.c.fxInt) / 100, 0, 1.5);
+      S.hitStop = Math.max(S.hitStop, 0.055 * fxi);
+      S.shake = Math.max(S.shake, 9 * fxi);
+      spark(tgt.x - nx / d * tgt.r * 0.6, tgt.y - ny / d * tgt.r * 0.6, tgt.hue, Math.round(9 * fxi), 300);
       addNum(tgt.x + rnd(-1, 1) * tgt.r * 0.9, tgt.y - tgt.r * 1.45 - rnd(0, 12), '-' + Math.round(dmg), tgt.hue);
     }
     Snd.hit(Math.floor(tgt.hp / 12));
@@ -1792,13 +1818,34 @@ const WeaponMode = {
     if (this.c.fx !== false) S.hitStop = Math.max(S.hitStop, 0.1);
     Snd.ko();
     const alive = this.balls.filter(x => x.alive);
-    if (alive.length === 1) later(260, () => endMatch(alive[0].name, alive[0].hue));
-    else if (alive.length === 0) later(260, () => endMatch('NOBODY', 196));
+    if (alive.length === 1) { this.winner = alive[0]; this.winAt = this.t; this.holdT = 0; }
+    else if (alive.length === 0) { this.winner = { name: 'NOBODY', hue: 196 }; this.winAt = this.t; this.holdT = 0; }
+    if (this.c.cine !== false) this.cine = { t: 0, x: b.x, y: b.y };
   },
 
   step(dt) {
+    const realDt = dt;                       // wall-clock seconds, for the win hold
+    // cinematic finisher: the camera slows and pushes in on the last blow for
+    // about a second, then the fight's own time runs normally again
+    if (this.cine) {
+      this.cine.t += realDt;
+      if (this.cine.t > 1.2) this.cine = null;
+      else dt *= this.c.cine === false ? 1 : 0.35;
+    }
     this.t += dt;
     const c = this.c, bs = this.balls;
+    // win hold: the winner stays on screen for that many real seconds
+    if (this.winner) {
+      const hold = this.c.winhold == null ? 4.5 : this.c.winhold;
+      this.holdT = (this.holdT || 0) + realDt;
+      if (hold <= 0 || this.holdT > hold) {
+        const w = this.winner;
+        this.winner = null;
+        endMatch(w.name, w.hue);
+      } else {
+        return;
+      }
+    }
     const alive = bs.filter(b => b.alive);
     this.quiet += dt;
     if (this.quiet > 6) antiStall(alive, dt, this.quiet);
@@ -1975,6 +2022,18 @@ const WeaponMode = {
   draw() {
     clearBg();
     const c = this.c;
+    ctx.save();
+    // cinematic finisher: push in on the last blow, then stay close on the winner
+    if (this.c.cine !== false && (this.cine || this.winner)) {
+      const focus = this.cine || (this.winner && this.winner.x != null ? this.winner : null);
+      if (focus) {
+        const k = this.cine ? Math.min(1, this.cine.t / 0.45) : 1;
+        const zoom = this.cine ? 1 + 0.7 * k : 1.35;
+        ctx.translate(W / 2, H / 2);
+        ctx.scale(zoom, zoom);
+        ctx.translate(-focus.x, -focus.y);
+      }
+    }
     drawArena(this.cx, this.cy, this.R, this.hue);
     if (c.style !== 'growing') drawChips(this.balls);
 
@@ -1993,12 +2052,88 @@ const WeaponMode = {
       ctx.restore();
     }
 
-    // balls
+    // balls - shape and effect per the spec, team ring for team matches
     for (const b of this.balls) {
       if (!b.alive) continue;
       drawWeapon(b);
-      drawBall(b);
+      if (c.effect !== 'none') {
+        ctx.save();
+        const g = ctx.createRadialGradient(b.x, b.y, b.r * 0.4, b.x, b.y, b.r * (c.effect === 'trail' ? 2.4 : 1.7));
+        g.addColorStop(0, hsl(b.hue, 100, 62, 0.35));
+        g.addColorStop(1, hsl(b.hue, 100, 60, 0));
+        ctx.fillStyle = g;
+        ctx.beginPath(); ctx.arc(b.x, b.y, b.r * (c.effect === 'trail' ? 2.4 : 1.7), 0, TAU); ctx.fill();
+        ctx.restore();
+      }
+      if (c.shape === 'square') {
+        ctx.save();
+        ctx.fillStyle = hsl(b.hue, 90, 58);
+        if (PHOTO.ready && S.opts.photoBalls) { drawBall(b); }
+        else { ctx.fillRect(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2); }
+        ctx.restore();
+      } else if (c.shape === 'triangle') {
+        ctx.save();
+        ctx.fillStyle = hsl(b.hue, 90, 58);
+        ctx.beginPath();
+        ctx.moveTo(b.x, b.y - b.r * 1.15);
+        ctx.lineTo(b.x + b.r, b.y + b.r * 0.75);
+        ctx.lineTo(b.x - b.r, b.y + b.r * 0.75);
+        ctx.closePath(); ctx.fill();
+        ctx.restore();
+      } else {
+        drawBall(b);
+      }
+      if (b.team != null) {
+        ctx.save();
+        ctx.strokeStyle = b.team === 0 ? '#31d1ff' : '#ff9f43';
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(b.x, b.y, b.r + 5, 0, TAU); ctx.stroke();
+        ctx.restore();
+      }
       drawName(b, this.balls, this.cx, this.cy);
+    }
+
+    ctx.restore();   // cinematic camera
+    // hearts across the top: a ball, a name and health as hearts
+    if (c.hearts !== false) {
+      const list = this.balls;
+      const per = Math.min(10, 10);
+      const w = W / Math.max(1, list.length);
+      ctx.save();
+      ctx.textAlign = 'center';
+      list.forEach((b, i) => {
+        const x = w * i + w / 2;
+        ctx.fillStyle = hsl(b.hue, 90, 58);
+        ctx.beginPath(); ctx.arc(x - 26, 30, 8, 0, TAU); ctx.fill();
+        ctx.fillStyle = 'rgba(235,242,255,.9)';
+        ctx.font = '700 15px "Segoe UI",system-ui,sans-serif';
+        ctx.fillText(b.name, x + 8, 35);
+        const full = b.maxHp ? Math.max(0, Math.round((b.hp / b.maxHp) * per)) : 0;
+        for (let k = 0; k < per; k++) {
+          const hx = x - 30 + k * 7.4, hy = 52;
+          ctx.fillStyle = k < full ? hsl(b.hue, 92, 60) : 'rgba(255,255,255,.13)';
+          ctx.beginPath();
+          ctx.moveTo(hx, hy + 2.6);
+          ctx.bezierCurveTo(hx - 3.6, hy - 1.6, hx - 1.4, hy - 4.4, hx, hy - 2.2);
+          ctx.bezierCurveTo(hx + 1.4, hy - 4.4, hx + 3.6, hy - 1.6, hx, hy + 2.6);
+          ctx.fill();
+        }
+      });
+      ctx.restore();
+    }
+    // the winner, held on screen for the win hold
+    if (this.winner) {
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.fillStyle = hsl(this.winner.hue || 196, 92, 62);
+      ctx.font = '900 58px "Segoe UI",system-ui,sans-serif';
+      ctx.fillText(this.winner.name, W / 2, H * 0.74);
+      ctx.fillStyle = 'rgba(235,242,255,.85)';
+      ctx.font = '700 20px "Segoe UI",system-ui,sans-serif';
+      const hold = this.c.winhold == null ? 4.5 : this.c.winhold;
+      const left = Math.max(0, hold - (this.holdT || 0));
+      ctx.fillText(left > 0 ? 'next round in ' + left.toFixed(1) + 's' : 'winner', W / 2, H * 0.74 + 36);
+      ctx.restore();
     }
 
     // bullets
@@ -4277,6 +4412,25 @@ function buildPanel() {
     html += rowRange('Damage per hit', 'dmg', 1, 50, 1, c.dmg);
     html += rowRange('Spin speed', 'spin', 60, 720, 20, c.spin, '°');
     html += rowRange('Weapon length', 'wlen', 40, 220, 5, c.wlen);
+    html += rowChips('Match', 'match', [{v:'ffa',t:'Free-for-all'},{v:'hero',t:'1 vs many'},{v:'teams',t:'Two teams'}], c.match || 'ffa');
+    if (c.match === 'hero') {
+      html += rowRange('Enemies', 'enemies', 1, 7, 1, c.enemies == null ? 4 : c.enemies);
+      html += rowRange('Hero strength', 'hero', 50, 200, 10, c.hero == null ? 100 : c.hero, '%');
+    }
+    if (c.style === 'pickups') {
+      html += rowChips('Weapon set', 'wset', [{v:'Medieval',t:'Medieval'},{v:'Modern',t:'Modern'},{v:'Ninja',t:'Ninja'},{v:'Everything',t:'Everything'}], c.wset || 'Medieval');
+    }
+    html += rowChips('Ball shape', 'shape', [{v:'circle',t:'Circle'},{v:'square',t:'Square'},{v:'triangle',t:'Triangle'}], c.shape || 'circle');
+    html += rowChips('Ball effect', 'effect', [{v:'glow',t:'Glow'},{v:'trail',t:'Trail'},{v:'none',t:'None'}], c.effect || 'glow');
+    html += rowRange('Win hold', 'winhold', 0, 8, 0.5, c.winhold == null ? 4.5 : c.winhold, 's');
+    html += rowRange('FX intensity', 'fxInt', 0, 150, 10, c.fxInt == null ? 100 : c.fxInt, '%');
+    html += rowRange('Invincibility', 'inv', 0, 1000, 20, c.inv, 'ms');
+    html += rowRange('Knockback', 'knock', 0, 400, 10, c.knock);
+    html += rowRange('Aggression', 'aggr', 0, 100, 5, c.aggr);
+    if (c.style === 'pickups') {
+      html += rowRange('Weapon spawn every', 'pickInt', 0.5, 10, 0.1, c.pickInt, 's');
+      html += rowRange('Max weapons in arena', 'pickMax', 1, 8, 1, c.pickMax);
+    }
   } else if (key === 'flag') {
     html += rowRange('Fighters', 'n', 2, 8, 1, c.n);
     html += rowRange('Strings per flag', 'strings', 60, 200, 1, c.strings);
@@ -4406,6 +4560,12 @@ function buildPanel() {
       style="width:100%;margin-top:9px">
     <div style="font-size:10px;color:var(--dim);margin-top:4px">Size ${(OVR.size || 1).toFixed(1)}x</div></div>`;
   html += seedRow();
+  if (key === 'weapon') {
+    html += rowToggle('Impact effects', 'wfx', c.fx !== false);
+    html += rowToggle('Shatter on knockout', 'wshatter', c.shatter !== false);
+    html += rowToggle('Cinematic finisher', 'wcine', c.cine !== false);
+    html += rowToggle('Hearts at the top', 'whearts', c.hearts !== false);
+  }
   html += rowToggle('3-2-1 countdown', 'countdown', S.opts.countdown !== false);
   html += rowToggle('Faces on balls', 'faces', S.opts.faces !== false);
   html += rowToggle('Photo on balls', 'photoBalls', S.opts.photoBalls);
@@ -4426,7 +4586,7 @@ function buildPanel() {
         : v + suf;
       STORE[key] = Object.assign(cfgFor(key), STORE[key] || {}, { [k]: v });
       saveStore();
-      if (k === 'n' || k === 'strings' || k === 'speedup' || k === 'target') { buildPanel(); restart(); return; }
+      if (k === 'n' || k === 'strings' || k === 'speedup' || k === 'target' || k === 'enemies' || k === 'hero') { buildPanel(); restart(); return; }
       applyLive(k, v);
       if (k === 'dur' || k === 'rings' || k === 'cap' || k === 'hazards' || k === 'sides') { /* read live by the mode */ }
     };
@@ -4574,6 +4734,10 @@ function buildPanel() {
       else if (k === 'sound') { S.opts.sound = !S.opts.sound; Snd.on = S.opts.sound; }
       else if (k === 'faces') S.opts.faces = S.opts.faces === false;
       else if (k === 'countdown') S.opts.countdown = S.opts.countdown === false;
+      else if (k === 'wfx') { STORE[key] = Object.assign(cfgFor(key), { fx: cfgFor(key).fx === false }); saveStore(); buildPanel(); return; }
+      else if (k === 'wshatter') { STORE[key] = Object.assign(cfgFor(key), { shatter: cfgFor(key).shatter === false }); saveStore(); buildPanel(); return; }
+      else if (k === 'wcine') { STORE[key] = Object.assign(cfgFor(key), { cine: cfgFor(key).cine === false }); saveStore(); buildPanel(); return; }
+      else if (k === 'whearts') { STORE[key] = Object.assign(cfgFor(key), { hearts: cfgFor(key).hearts === false }); saveStore(); buildPanel(); return; }
       else if (k === 'wfx') { STORE[key] = Object.assign(cfgFor(key), STORE[key] || {}, { fx: cfgFor(key).fx === false }); saveStore(); buildPanel(); return; }
       else if (k === 'wshatter') { STORE[key] = Object.assign(cfgFor(key), STORE[key] || {}, { shatter: cfgFor(key).shatter === false }); saveStore(); buildPanel(); return; }
       STORE.opts = Object.assign({}, S.opts);
